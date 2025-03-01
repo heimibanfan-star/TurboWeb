@@ -3,32 +3,25 @@ package org.turbo.web.core.http.context;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.netty.handler.codec.http.HttpResponseStatus;
-import io.netty.handler.codec.http.multipart.FileUpload;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.turbo.web.core.http.cookie.HttpCookie;
 import org.turbo.web.core.http.middleware.Middleware;
 import org.turbo.web.core.http.request.HttpInfoRequest;
 import org.turbo.web.core.http.response.HttpInfoResponse;
-import org.turbo.web.core.http.session.Session;
 import org.turbo.web.exception.*;
 import org.turbo.web.utils.common.BeanUtils;
-import org.turbo.web.utils.common.ValidationUtils;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
  * http请求的上下文
  */
-public class HttpContext {
+public class HttpContext extends AbstractHttpContext{
 
     private static final Logger log = LoggerFactory.getLogger(HttpContext.class);
-    private final HttpInfoRequest request;
-    private final HttpInfoResponse response;
     private Middleware chain;
     private final Map<String, String> pathVariables = new HashMap<>();
     private final ObjectMapper objectMapper = BeanUtils.getObjectMapper();
@@ -39,8 +32,7 @@ public class HttpContext {
     private boolean isWrite = false;
 
     public HttpContext(HttpInfoRequest request, HttpInfoResponse response, Middleware chain) {
-        this.request = request;
-        this.response = response;
+        super(request, response);
         this.chain = chain;
     }
 
@@ -56,10 +48,6 @@ public class HttpContext {
         }
         chain = chain.getNext();
         return current.invoke(this);
-    }
-
-    public HttpInfoRequest getRequest() {
-        return request;
     }
 
     /**
@@ -120,10 +108,6 @@ public class HttpContext {
 
     public boolean isWrite() {
         return isWrite;
-    }
-
-    public HttpInfoResponse getResponse() {
-        return response;
     }
 
     public Map<String, String> getPathVariables() {
@@ -232,63 +216,5 @@ public class HttpContext {
         T bean = this.loadFormParamToBean(beanType);
         validate(bean);
         return bean;
-    }
-
-    /**
-     * 获取文件上传的信息
-     *
-     * @param name 属性名
-     * @return 文件上传的列表
-     */
-    public List<FileUpload> getFileUploads(String name) {
-        return request.getContent().getFormFiles().get(name);
-    }
-
-    /**
-     * 处理旧的map，将单个内容提取出来
-     *
-     * @param oldMap 旧集合
-     * @return 新集合
-     */
-    public Map<String, Object> handleOldMap(Map<String, List<String>> oldMap) {
-        Map<String, Object> newMap = new HashMap<>();
-        oldMap.forEach((key, value) -> {
-            if (value.size() == 1) {
-                newMap.put(key, value.getFirst());
-            } else {
-                newMap.put(key, value);
-            }
-        });
-        return newMap;
-    }
-
-    /**
-     * 校验对象
-     *
-     * @param obj 对象
-     */
-    public void validate(Object obj) {
-        List<String> errorMsg = ValidationUtils.validate(obj);
-        if (!errorMsg.isEmpty()) {
-            throw new TurboArgsValidationException(errorMsg);
-        }
-    }
-
-    /**
-     * 获取cookie
-     *
-     * @return cookie
-     */
-    public HttpCookie getHttpCookie() {
-        return new HttpCookie(request.getCookies(), response);
-    }
-
-    /**
-     * 获取session
-     *
-     * @return session
-     */
-    public Session getSession() {
-        return request.getSession();
     }
 }
