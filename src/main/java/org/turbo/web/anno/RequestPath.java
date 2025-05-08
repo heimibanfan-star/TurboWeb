@@ -14,5 +14,5 @@ public @interface RequestPath {
     /**
      * 请求路径
      */
-    String value();
+    String value() default "";
 }
