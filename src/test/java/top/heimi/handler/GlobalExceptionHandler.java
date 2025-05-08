@@ -9,7 +9,7 @@ import reactor.core.publisher.Mono;
 public class GlobalExceptionHandler{
 
     @ExceptionHandler(RuntimeException.class)
-    public Mono<String> handle(Exception e) {
-        return Mono.just("error");
+    public String handle(Exception e) {
+        return "error";
     }
 }
