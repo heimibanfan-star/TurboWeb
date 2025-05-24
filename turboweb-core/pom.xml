@@ -43,5 +43,11 @@
             <artifactId>turboweb-websocket</artifactId>
             <version>${turboweb.version}</version>
         </dependency>
+        <!-- 网关 -->
+        <dependency>
+            <groupId>org.turboweb</groupId>
+            <artifactId>turboweb-gateway</artifactId>
+            <version>${turboweb.version}</version>
+        </dependency>
     </dependencies>
 </project>
