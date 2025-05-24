@@ -31,6 +31,12 @@
             <artifactId>turboweb-client</artifactId>
             <version>${turboweb.version}</version>
         </dependency>
+        <!-- websocket -->
+        <dependency>
+            <groupId>org.turboweb</groupId>
+            <artifactId>turboweb-websocket</artifactId>
+            <version>${turboweb.version}</version>
+        </dependency>
         <!-- freemarker -->
         <dependency>
             <groupId>org.freemarker</groupId>
