@@ -12,11 +12,11 @@ import java.util.Set;
  *
  * <p>映射在建造时防御性拷贝，外部后续修改不影响实例持有的内容。</p>
  */
-public final class RemotePathParams {
+public final class PathParams {
 
     private final Map<String, String> params;
 
-    private RemotePathParams(Map<String, String> params) {
+    private PathParams(Map<String, String> params) {
         this.params = params;
     }
 
@@ -81,8 +81,8 @@ public final class RemotePathParams {
          *
          * @return 构建出的路径参数
          */
-        public RemotePathParams build() {
-            return new RemotePathParams(Collections.unmodifiableMap(new LinkedHashMap<>(params)));
+        public PathParams build() {
+            return new PathParams(Collections.unmodifiableMap(new LinkedHashMap<>(params)));
         }
     }
 }

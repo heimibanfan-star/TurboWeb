@@ -9,19 +9,19 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 远程请求目标：定型持有远程调用的目标串，目标串为纯路径，
+ * 远程请求目标模式：定型持有远程调用的目标串，目标串为纯路径，
  * 可含路径参数占位段，占位段以 {@code :名称} 书写，
  * 冒号后至下一个斜杠（或路径结尾）为参数名；
  * 冒号后紧跟斜杠或串尾的冒号不视为占位段。
  *
  * <p>建造期以占位段为界将目标串切分为段数组：文字段原样保留，
  * 参数段保留 {@code :名称} 原文，末尾以文字段收尾（可为空串），
- * 无占位段时仅一段文字。{@link #toRequestTarget(RemotePathParams)}
+ * 无占位段时仅一段文字。{@link #toRequestTarget(PathParams)}
  * 按段等长渲染入新数组：文字段原样填入，参数段替换为对应取值，
  * 取值做百分号转义以保证路径段完整，单段直接返回，多段拼接为整体，
  * 结尾斜杠归一剥离（根路径保持斜杠），渲染结果以请求目标承载。</p>
  */
-public final class RemoteRequestTarget {
+public final class RequestTargetPattern {
 
     private final String target;
     private final String[] segments;
@@ -33,7 +33,7 @@ public final class RemoteRequestTarget {
      * @throws NullPointerException     当 {@code target} 为 {@code null} 时抛出
      * @throws IllegalArgumentException 当目标串含查询段或片段时抛出
      */
-    public RemoteRequestTarget(String target) {
+    public RequestTargetPattern(String target) {
         this.target = Objects.requireNonNull(target, "target must not be null");
         if (target.indexOf('?') >= 0 || target.indexOf('#') >= 0) {
             throw new IllegalArgumentException("target must be a pure path: " + target);
@@ -61,7 +61,7 @@ public final class RemoteRequestTarget {
      * @throws NullPointerException     当 {@code params} 为 {@code null} 时抛出
      * @throws IllegalArgumentException 当参数段在路径参数中无对应取值时抛出
      */
-    public RequestTarget toRequestTarget(RemotePathParams params) {
+    public RequestTarget toRequestTarget(PathParams params) {
         Objects.requireNonNull(params, "params must not be null");
         String rendered = render(params);
         int end = rendered.length();
@@ -104,7 +104,7 @@ public final class RemoteRequestTarget {
      * 按段等长渲染入新数组：文字段原样填入，参数段按冒号后参数名取对应取值，
      * 取值做百分号转义后填入；单段直接返回，多段拼接为整体。
      */
-    private String render(RemotePathParams params) {
+    private String render(PathParams params) {
         String[] rendered = new String[segments.length];
         for (int i = 0; i < segments.length; i++) {
             String segment = segments[i];

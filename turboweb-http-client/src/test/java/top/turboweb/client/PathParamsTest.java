@@ -15,12 +15,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 路径参数的用例：建造者累积与读出、同名覆盖、
  * 构建后与源累积脱钩、取值判空。
  */
-class RemotePathParamsTest {
+class PathParamsTest {
 
     @Test
     @DisplayName("建造者累积的条目按建造顺序读出")
     void builderEntriesExposeInOrder() {
-        RemotePathParams params = RemotePathParams.builder()
+        PathParams params = PathParams.builder()
                 .add("id", "9")
                 .add("name", "abc")
                 .build();
@@ -34,7 +34,7 @@ class RemotePathParamsTest {
     @Test
     @DisplayName("同名后建条目覆盖先前取值")
     void laterEntryOverridesSameName() {
-        RemotePathParams params = RemotePathParams.builder()
+        PathParams params = PathParams.builder()
                 .add("id", "1")
                 .add("id", "2")
                 .build();
@@ -45,8 +45,8 @@ class RemotePathParamsTest {
     @Test
     @DisplayName("构建后源建造者继续累积不渗入已建实例")
     void builtInstanceIsIsolatedFromBuilder() {
-        RemotePathParams.Builder builder = RemotePathParams.builder().add("id", "9");
-        RemotePathParams params = builder.build();
+        PathParams.Builder builder = PathParams.builder().add("id", "9");
+        PathParams params = builder.build();
         builder.add("name", "abc");
 
         assertEquals("9", params.value("id"));
@@ -56,14 +56,14 @@ class RemotePathParamsTest {
     @Test
     @DisplayName("参数名集合为不可变视图")
     void namesViewIsImmutable() {
-        RemotePathParams params = RemotePathParams.builder().add("id", "9").build();
+        PathParams params = PathParams.builder().add("id", "9").build();
         assertThrows(UnsupportedOperationException.class, () -> params.names().add("name"));
     }
 
     @Test
     @DisplayName("参数名与取值为 null 时被拒绝")
     void nullNameOrValueIsRejected() {
-        RemotePathParams.Builder builder = RemotePathParams.builder();
+        PathParams.Builder builder = PathParams.builder();
         assertThrows(NullPointerException.class, () -> builder.add(null, "9"));
         assertThrows(NullPointerException.class, () -> builder.add("id", null));
     }
@@ -71,7 +71,7 @@ class RemotePathParamsTest {
     @Test
     @DisplayName("取值查询的参数名为 null 时被拒绝")
     void nullQueryNameIsRejected() {
-        RemotePathParams params = RemotePathParams.builder().add("id", "9").build();
+        PathParams params = PathParams.builder().add("id", "9").build();
         assertThrows(NullPointerException.class, () -> params.value(null));
     }
 
@@ -80,9 +80,9 @@ class RemotePathParamsTest {
     void builtInstanceIsIsolatedFromSourceMap() {
         Map<String, String> source = new LinkedHashMap<>();
         source.put("id", "9");
-        RemotePathParams.Builder builder = RemotePathParams.builder();
+        PathParams.Builder builder = PathParams.builder();
         source.forEach(builder::add);
-        RemotePathParams params = builder.build();
+        PathParams params = builder.build();
 
         source.put("id", "mutated");
 
