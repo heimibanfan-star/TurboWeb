@@ -21,7 +21,8 @@ import java.util.stream.Collectors;
 /**
  * rest 风格的路由登记表：注解路由与各项扩展点在此登记，生产路由处理器管理器的只读快照。
  *
- * <p>装配口径：登记的控制器按 url 解析元信息并聚合，同一 url 的各请求方式合进一个
+ * <p>装配口径：登记的路由实例按 baseUrl、路由实例前缀、类级 Route 路径、方法级请求方式
+ * 注解路径四级合并解析元信息并聚合，同一 url 的各请求方式合进一个
  * {@link RouteHandler}，再以 url 为模式登记进基数树；路径非法、同路径同请求方式重复、
  * 或模式与既有注册面歧义，都在 {@link #newRouteHandlerManager(JsonSerializer)} 时点直接失败。
  *
@@ -30,7 +31,7 @@ import java.util.stream.Collectors;
  *
  * <pre>{@code
  * RouteHandlerManager manager = new RestRouteRegister("/api")
- *         .registerRoute(new OrderController())
+ *         .registerRoute(new RouteInstance("/v1", new OrderController()))
  *         .newRouteHandlerManager(jsonSerializer);
  * }</pre>
  */
@@ -49,13 +50,13 @@ public class RestRouteRegister implements RouteRegister {
     private static final BeanValidator DEFAULT_BEAN_VALIDATOR = new HibernateBeanValidator();
 
     /**
-     * 路由前缀,构造期已裁去冗余尾斜杠
+     * 基础路径,构造期已裁去冗余尾斜杠
      */
     private final String baseUrl;
     /**
-     * 类到实例的登记表,按登记类判重
+     * 路由实例登记表,按路由实例的路由类判重
      */
-    private final Map<Class<?>, Object> routeInstanceMap = new HashMap<>();
+    private final Map<Class<?>, RouteInstance> routeInstanceMap = new HashMap<>();
     /**
      * 参数解析器表,构造期装入默认十枚,按表序依次认领形参
      */
@@ -77,7 +78,7 @@ public class RestRouteRegister implements RouteRegister {
      * <p>前缀只裁冗余的尾部斜杠:连续斜杠会被路径合并判为非法路径,而尾斜杠属于可规整的冗余。
      * 缺前导斜杠与根路径形态不在此处理,统一由合并环节的规整负责。
      *
-     * @param baseUrl 路由前缀,null 与空串视为无前缀;含连续斜杠时于生产阶段按非法路径拒绝
+     * @param baseUrl 基础路径,null 与空串视为无前缀;含连续斜杠时于生产阶段按非法路径拒绝
      */
     public RestRouteRegister(String baseUrl) {
         // 对基础地址进行预处理
@@ -106,64 +107,24 @@ public class RestRouteRegister implements RouteRegister {
     }
 
     /**
-     * 注册路由:注解按显式给出的类扫描,调用落在给定实例上
+     * 注册路由:注解扫描按路由实例的路由类进行,调用落在其处理器实例上;路由实例的前缀
+     * 排在登记表 baseUrl 之后、类级 Route 路径之前参与合并。可变参数支持一次登记多个,
+     * 逐个按各自的路由类判重。
      *
-     * @param targetClass 注解扫描的类,不能为 null
-     * @param instance 路由处理器实例,不能为 null
+     * @param routeInstances 路由实例,元素不能为 null;整个数组为 null 按无注册处理
      * @return 本登记表
-     * @throws NullPointerException targetClass 或 instance 为 null
-     * @throws IllegalStateException 本登记表已生产过管理器,或 targetClass 已注册过
+     * @throws NullPointerException 数组中出现 null 元素
+     * @throws IllegalStateException 本登记表已生产过管理器,或某路由类已注册过
      */
-    public RestRouteRegister registerRoute(Class<?> targetClass, Object instance) {
+    public RestRouteRegister registerRoute(RouteInstance... routeInstances) {
         checkNotProduced();
-        Objects.requireNonNull(targetClass, "targetClass must not be null");
-        Objects.requireNonNull(instance, "routeInstance must not be null");
-        if (this.routeInstanceMap.containsKey(targetClass)) {
-            throw new IllegalStateException(targetClass + " is already registered");
-        }
-        this.routeInstanceMap.put(targetClass, instance);
-        return this;
-    }
-
-    /**
-     * 注册路由实例,注解扫描取实例运行时的类
-     *
-     * @param instance 路由处理器实例,不能为 null
-     * @return 本登记表
-     * @throws NullPointerException instance 为 null
-     * @throws IllegalStateException 本登记表已生产过管理器,或实例的类已注册过
-     */
-    public RestRouteRegister registerRoute(Object instance) {
-        Objects.requireNonNull(instance, "routeInstance must not be null");
-        return registerRoute(instance.getClass(), instance);
-    }
-
-    /**
-     * 批量注册路由实例,逐个按各自的运行时类登记
-     *
-     * @param instances 路由处理器实例列表,null 按无注册处理
-     * @return 本登记表
-     * @throws NullPointerException 列表中出现 null 元素
-     * @throws IllegalStateException 本登记表已生产过管理器,或列表中出现同类实例
-     */
-    public RestRouteRegister registerRoute(List<Object> instances) {
-        for (Object instance : Optional.ofNullable(instances).orElse(List.of())) {
-            registerRoute(instance);
-        }
-        return this;
-    }
-
-    /**
-     * 批量注册路由表,每个条目按类与实例成对登记
-     *
-     * @param routes 类到实例的映射
-     * @return 本登记表
-     * @throws NullPointerException 条目中的类或实例为 null
-     * @throws IllegalStateException 本登记表已生产过管理器,或条目中的类已注册过
-     */
-    public RestRouteRegister registerRoute(Map<Class<?>, Object> routes) {
-        for (Map.Entry<Class<?>, Object> entry : routes.entrySet()) {
-            registerRoute(entry.getKey(), entry.getValue());
+        for (RouteInstance routeInstance : Optional.ofNullable(routeInstances).orElse(new RouteInstance[0])) {
+            Objects.requireNonNull(routeInstance, "routeInstance must not be null");
+            Class<?> targetClass = routeInstance.targetClass();
+            if (this.routeInstanceMap.containsKey(targetClass)) {
+                throw new IllegalStateException(targetClass + " is already registered");
+            }
+            this.routeInstanceMap.put(targetClass, routeInstance);
         }
         return this;
     }
@@ -302,12 +263,8 @@ public class RestRouteRegister implements RouteRegister {
         if (!produced.compareAndSet(false, true)) {
             throw new IllegalStateException(PRODUCED_MESSAGE);
         }
-        Map<String, List<RouteHandlerMetaInfo>> routeMetaInfoMap = routeInstanceMap.entrySet().stream()
-                .flatMap(entry -> {
-                    Class<?> targetClass = entry.getKey();
-                    Object instance = entry.getValue();
-                    return RouteHandlerMetaInfoHelper.parse(this.baseUrl, instance, targetClass).stream();
-                })
+        Map<String, List<RouteHandlerMetaInfo>> routeMetaInfoMap = routeInstanceMap.values().stream()
+                .flatMap(routeInstance -> RouteHandlerMetaInfoHelper.parse(this.baseUrl, routeInstance).stream())
                 .collect(Collectors.groupingBy(RouteHandlerMetaInfo::url));
         // 未指定校验器时采用默认校验器,随各路由处理器构造传入
         BeanValidator validator = this.beanValidator != null ? this.beanValidator : DEFAULT_BEAN_VALIDATOR;

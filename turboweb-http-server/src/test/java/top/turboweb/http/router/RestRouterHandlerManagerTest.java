@@ -23,9 +23,7 @@ import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -34,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * RestRouteRegister 生产出的管理器单元测试:baseUrl 规整、四种注册入口的空值与重复拒绝、
+ * RestRouteRegister 生产出的管理器单元测试:baseUrl 规整、路由实例注册的空值与重复拒绝、
  * 生产环节的按 url 聚合与同路径同请求方式拒绝、请求分发(路径命中、查询串剥离、
  * 尾斜杠容忍、路径参数解码绑定)、路由未命中的路由不匹配错误码、
  * 目标方法异常透传与非运行时异常的调用错误包装。
@@ -129,7 +127,7 @@ class RestRouterHandlerManagerTest {
     private static RouteHandlerManager built(Object... instances) {
         RestRouteRegister register = new RestRouteRegister();
         for (Object instance : instances) {
-            register.registerRoute(instance);
+            register.registerRoute(new RouteInstance(instance));
         }
         return register.newRouteHandlerManager(new JacksonJsonSerializer());
     }
@@ -200,16 +198,29 @@ class RestRouterHandlerManagerTest {
     @Test
     void rootFormUrlIsPrefixedByBaseUrl() {
         RouteHandlerManager manager = new RestRouteRegister("/api")
-                .registerRoute(new PingController())
+                .registerRoute(new RouteInstance(new PingController()))
                 .newRouteHandlerManager(new JacksonJsonSerializer());
         assertEquals("pong", manager.handle(ctx(HttpMethod.GET, "/api/ping")));
+    }
+
+    @Test
+    void instancePrefixSitsBetweenBaseUrlAndClassRoute() {
+        RouteHandlerManager manager = new RestRouteRegister("/api")
+                .registerRoute(new RouteInstance("/v1", new PingController()))
+                .newRouteHandlerManager(new JacksonJsonSerializer());
+        assertEquals("pong", manager.handle(ctx(HttpMethod.GET, "/api/v1/ping")),
+                "实例前缀排在 baseUrl 之后、类级 Route 路径之前");
+        RouteHandlerException missing = assertThrows(RouteHandlerException.class,
+                () -> manager.handle(ctx(HttpMethod.GET, "/api/ping")),
+                "不携带实例前缀的路径不再命中,证明前缀确实参与合并");
+        assertEquals(ErrorCode.RouterNotMatch, missing.getCode());
     }
 
     @Test
     void baseUrlVariantsAreNormalizedToSamePrefix() {
         for (String baseUrl : List.of("api", "/api", "api/", "/api/", "/api//", "/api///")) {
             RouteHandlerManager manager = new RestRouteRegister(baseUrl)
-                    .registerRoute(new PingController())
+                    .registerRoute(new RouteInstance(new PingController()))
                     .newRouteHandlerManager(new JacksonJsonSerializer());
             assertEquals("pong", manager.handle(ctx(HttpMethod.GET, "/api/ping")), "前缀 " + baseUrl + " 规整为 /api");
         }
@@ -219,7 +230,7 @@ class RestRouterHandlerManagerTest {
     void emptyRootAndNullBaseUrlYieldNoPrefix() {
         for (String baseUrl : Arrays.asList("", "/", "//", null)) {
             RouteHandlerManager manager = new RestRouteRegister(baseUrl)
-                    .registerRoute(new PingController())
+                    .registerRoute(new RouteInstance(new PingController()))
                     .newRouteHandlerManager(new JacksonJsonSerializer());
             assertEquals("pong", manager.handle(ctx(HttpMethod.GET, "/ping")), "前缀 " + baseUrl + " 视作根,不加前缀");
         }
@@ -228,7 +239,7 @@ class RestRouterHandlerManagerTest {
     @Test
     void rootPathControllerIsRejectedWhileBuilding() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new RestRouteRegister().registerRoute(new RootController())
+                () -> new RestRouteRegister().registerRoute(new RouteInstance(new RootController()))
                         .newRouteHandlerManager(new JacksonJsonSerializer()),
                 "各级都提不出段的根路由在合并环节即拒,不再撞基数树的空段异常、也不静默 404");
         assertTrue(error.getMessage().contains("root path routing is not supported"), "拒绝来自路径合并,消息可归因");
@@ -237,7 +248,7 @@ class RestRouterHandlerManagerTest {
     @Test
     void rootMethodUnderPrefixRegistersThePrefixItself() {
         RouteHandlerManager manager = new RestRouteRegister("/api")
-                .registerRoute(new RootController())
+                .registerRoute(new RouteInstance(new RootController()))
                 .newRouteHandlerManager(new JacksonJsonSerializer());
         assertEquals("root", manager.handle(ctx(HttpMethod.GET, "/api")), "方法路径是根而前缀有段时,取前缀为路径");
     }
@@ -245,35 +256,24 @@ class RestRouterHandlerManagerTest {
     @Test
     void explicitTargetClassDrivesAnnotationScanAndInstanceDrivesInvocation() {
         RouteHandlerManager manager = new RestRouteRegister()
-                .registerRoute(ParentController.class, new ChildController())
+                .registerRoute(new RouteInstance(ParentController.class, new ChildController()))
                 .newRouteHandlerManager(new JacksonJsonSerializer());
         assertEquals("child", manager.handle(ctx(HttpMethod.GET, "/p/m")),
                 "扫描按显式类取注解,调用落在传入实例上");
     }
 
     @Test
-    void listOfInstancesRegistersEveryRoute() {
+    void varargsInstancesRegisterEveryRoute() {
         RouteHandlerManager manager = new RestRouteRegister()
-                .registerRoute(List.of(new PingController(), new ParamController()))
+                .registerRoute(new RouteInstance(new PingController()), new RouteInstance(new ParamController()))
                 .newRouteHandlerManager(new JacksonJsonSerializer());
         assertEquals("pong", manager.handle(ctx(HttpMethod.GET, "/ping")));
         assertEquals("id=7", manager.handle(ctx(HttpMethod.GET, "/u/user/7")), "同批注册的第二个控制器路由同样可用");
     }
 
     @Test
-    void mapOfRoutesRegistersEveryRoute() {
-        Map<Class<?>, Object> routes = new HashMap<>();
-        routes.put(PingController.class, new PingController());
-        routes.put(ParamController.class, new ParamController());
-        RouteHandlerManager manager = new RestRouteRegister().registerRoute(routes)
-                .newRouteHandlerManager(new JacksonJsonSerializer());
-        assertEquals("pong", manager.handle(ctx(HttpMethod.GET, "/ping")));
-        assertEquals("id=7", manager.handle(ctx(HttpMethod.GET, "/u/user/7")));
-    }
-
-    @Test
-    void nullListIsTreatedAsNoRegistration() {
-        RouteHandlerManager manager = new RestRouteRegister().registerRoute((List<Object>) null)
+    void nullArrayIsTreatedAsNoRegistration() {
+        RouteHandlerManager manager = new RestRouteRegister().registerRoute((RouteInstance[]) null)
                 .newRouteHandlerManager(new JacksonJsonSerializer());
         RouteHandlerException error = assertThrows(RouteHandlerException.class,
                 () -> manager.handle(ctx(HttpMethod.GET, "/ping")), "没有任何注册时一切请求都是路由找不到");
@@ -281,9 +281,10 @@ class RestRouterHandlerManagerTest {
     }
 
     @Test
-    void duplicateClassInListIsRejectedLikeMapEntry() {
+    void duplicateInstanceInVarargsIsRejected() {
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> new RestRouteRegister().registerRoute(List.of(new PingController(), new PingController())),
+                () -> new RestRouteRegister().registerRoute(
+                        new RouteInstance(new PingController()), new RouteInstance(new PingController())),
                 "同类重复注册统一走已注册拒绝,不再因入口不同而异");
         assertEquals(PingController.class + " is already registered", error.getMessage());
     }
@@ -291,9 +292,9 @@ class RestRouterHandlerManagerTest {
     @Test
     void secondRegistrationOfSameClassIsRejected() {
         RestRouteRegister register = new RestRouteRegister()
-                .registerRoute(new PingController());
+                .registerRoute(new RouteInstance(new PingController()));
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> register.registerRoute(Map.of(PingController.class, new PingController())));
+                () -> register.registerRoute(new RouteInstance(PingController.class, new PingController())));
         assertEquals(PingController.class + " is already registered", error.getMessage());
     }
 
@@ -301,30 +302,17 @@ class RestRouterHandlerManagerTest {
     void nullArgumentsAreRejectedWithNamedMessages() {
         RestRouteRegister register = new RestRouteRegister();
         NullPointerException nullInstance = assertThrows(NullPointerException.class,
-                () -> register.registerRoute((Object) null));
+                () -> register.registerRoute((RouteInstance) null));
         assertEquals("routeInstance must not be null", nullInstance.getMessage());
-        NullPointerException nullClass = assertThrows(NullPointerException.class,
-                () -> register.registerRoute(null, new PingController()));
-        assertEquals("targetClass must not be null", nullClass.getMessage());
-        NullPointerException listWithNull = assertThrows(NullPointerException.class,
-                () -> register.registerRoute(Arrays.asList(new PingController(), null)));
-        assertEquals("routeInstance must not be null", listWithNull.getMessage(), "列表里的空元素同样按实例判空消息失败");
-        Map<Class<?>, Object> withNullValue = new HashMap<>();
-        withNullValue.put(PingController.class, null);
-        NullPointerException mapWithNullValue = assertThrows(NullPointerException.class,
-                () -> register.registerRoute(withNullValue));
-        assertEquals("routeInstance must not be null", mapWithNullValue.getMessage());
-        Map<Class<?>, Object> withNullKey = new HashMap<>();
-        withNullKey.put(null, new PingController());
-        NullPointerException mapWithNullKey = assertThrows(NullPointerException.class,
-                () -> register.registerRoute(withNullKey));
-        assertEquals("targetClass must not be null", mapWithNullKey.getMessage(), "判空先于重复检查");
+        NullPointerException arrayWithNull = assertThrows(NullPointerException.class,
+                () -> register.registerRoute(new RouteInstance(new PingController()), null));
+        assertEquals("routeInstance must not be null", arrayWithNull.getMessage(), "数组里的空元素同样按实例判空消息失败");
     }
 
     @Test
     void buildRejectsSameVerbTwiceOnOnePath() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new RestRouteRegister().registerRoute(new RepeatController())
+                () -> new RestRouteRegister().registerRoute(new RouteInstance(new RepeatController()))
                         .newRouteHandlerManager(new JacksonJsonSerializer()));
         assertEquals("Route repeat:GET /dup", error.getMessage(), "同路径同请求方式在构建期即拒绝");
     }
@@ -465,9 +453,10 @@ class RestRouterHandlerManagerTest {
     @Test
     void registrationMethodsReturnSameRegister() {
         RestRouteRegister register = new RestRouteRegister("/api");
-        assertSame(register, register.registerRoute(new PingController()));
-        assertSame(register, register.registerRoute(List.of(new ParamController())));
-        assertSame(register, register.registerRoute(Map.of(ThrowingController.class, new ThrowingController())));
-        assertSame(register, register.registerRoute(ParentController.class, new ChildController()));
+        assertSame(register, register.registerRoute(new RouteInstance(new PingController())));
+        assertSame(register, register.registerRoute(new RouteInstance(new ParamController())));
+        assertSame(register, register.registerRoute(
+                new RouteInstance(ThrowingController.class, new ThrowingController())));
+        assertSame(register, register.registerRoute(new RouteInstance(ParentController.class, new ChildController())));
     }
 }

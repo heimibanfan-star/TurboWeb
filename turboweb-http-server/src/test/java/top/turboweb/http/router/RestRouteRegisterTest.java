@@ -19,7 +19,6 @@ import top.turboweb.validation.HibernateBeanValidator;
 
 import java.lang.reflect.Parameter;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.nio.charset.StandardCharsets;
 
@@ -116,7 +115,7 @@ class RestRouteRegisterTest {
     @Test
     void producedManagerHandlesRegisteredRoute() {
         RouteHandlerManager manager = new RestRouteRegister()
-                .registerRoute(new PingController())
+                .registerRoute(new RouteInstance(new PingController()))
                 .newRouteHandlerManager(new JacksonJsonSerializer());
         assertEquals("pong", manager.handle(ctx("/ping")),
                 "登记的路由由生产出的管理器处理");
@@ -125,7 +124,7 @@ class RestRouteRegisterTest {
     @Test
     void specifiedBeanValidatorValidatesBoundBean() {
         RecordingBeanValidator validator = new RecordingBeanValidator();
-        RestRouteRegister register = new RestRouteRegister().registerRoute(new ValidatedController());
+        RestRouteRegister register = new RestRouteRegister().registerRoute(new RouteInstance(new ValidatedController()));
         assertSame(register, register.beanValidator(validator), "指定校验器返回登记表自身");
         RouteHandlerManager manager = register.newRouteHandlerManager(new JacksonJsonSerializer());
 
@@ -138,7 +137,7 @@ class RestRouteRegisterTest {
     void productionSerializerReachesParameterBinding() {
         CountingJsonSerializer serializer = new CountingJsonSerializer();
         RouteHandlerManager manager = new RestRouteRegister()
-                .registerRoute(new ValidatedController())
+                .registerRoute(new RouteInstance(new ValidatedController()))
                 .newRouteHandlerManager(serializer);
         assertEquals("vb:alice", manager.handle(ctx("/vb?name=alice")),
                 "以给定序列化器生产后路由照常可用");
@@ -149,7 +148,7 @@ class RestRouteRegisterTest {
     @Test
     void secondProductionIsRejected() {
         RestRouteRegister register = new RestRouteRegister()
-                .registerRoute(new PingController());
+                .registerRoute(new RouteInstance(new PingController()));
         register.newRouteHandlerManager(new JacksonJsonSerializer());
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> register.newRouteHandlerManager(new JacksonJsonSerializer()),
@@ -160,10 +159,10 @@ class RestRouteRegisterTest {
     @Test
     void registrationAfterProductionIsRejected() {
         RestRouteRegister register = new RestRouteRegister()
-                .registerRoute(new PingController());
+                .registerRoute(new RouteInstance(new PingController()));
         register.newRouteHandlerManager(new JacksonJsonSerializer());
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> register.registerRoute(new PingController()),
+                () -> register.registerRoute(new RouteInstance(new PingController())),
                 "生产之后再登记的路由进不了已冻结的管理器,直接拒绝而非静默丢弃");
         assertEquals(PRODUCED_MESSAGE, error.getMessage());
     }
@@ -171,15 +170,13 @@ class RestRouteRegisterTest {
     @Test
     void everyRegistrationEntryIsRejectedAfterProduction() {
         RestRouteRegister register = new RestRouteRegister()
-                .registerRoute(new PingController());
+                .registerRoute(new RouteInstance(new PingController()));
         register.newRouteHandlerManager(new JacksonJsonSerializer());
 
         Map<String, Executable> entries = new LinkedHashMap<>();
-        entries.put("registerRoute(实例)", () -> register.registerRoute(new PingController()));
-        entries.put("registerRoute(类,实例)", () -> register.registerRoute(PingController.class, new PingController()));
-        entries.put("registerRoute(列表)", () -> register.registerRoute(List.<Object>of(new PingController())));
-        entries.put("registerRoute(映射)", () -> register.registerRoute(
-                Map.<Class<?>, Object>of(PingController.class, new PingController())));
+        entries.put("registerRoute(单实例)", () -> register.registerRoute(new RouteInstance(new PingController())));
+        entries.put("registerRoute(多实例)", () -> register.registerRoute(
+                new RouteInstance(PingController.class, new PingController())));
         entries.put("beanValidator", () -> register.beanValidator(new HibernateBeanValidator()));
         entries.put("registerParameterParserFirst", () -> register.registerParameterParserFirst(new ExtraParser()));
         entries.put("registerParameterParserLast", () -> register.registerParameterParserLast(new ExtraParser()));
@@ -201,7 +198,7 @@ class RestRouteRegisterTest {
     @Test
     void nullSerializerIsRejected() {
         RestRouteRegister register = new RestRouteRegister()
-                .registerRoute(new PingController());
+                .registerRoute(new RouteInstance(new PingController()));
         NullPointerException error = assertThrows(NullPointerException.class,
                 () -> register.newRouteHandlerManager(null));
         assertEquals("jsonSerializer must not be null", error.getMessage());

@@ -26,18 +26,20 @@ public class RouteHandlerMetaInfoHelper {
     /**
      * 解析路由类上标注了请求方式注解的公有方法,生成处理器元信息列表
      *
+     * <p>url 按四级合并:登记表 baseUrl、路由实例前缀、类级 Route 路径、方法级请求方式注解路径;
+     * 前缀排在 baseUrl 之后、类级路径之前,null 与空串前缀不占位。
+     *
      * @param baseUrl 基础路径,null 按空串处理
-     * @param routeInstance 路由处理器实例,不能为 null
-     * @param targetClass 路由类,扫描以此类为准;为 null 时取 routeInstance 的类
+     * @param routeInstance 路由实例,承载处理器实例、路由类与可选前缀,不能为 null
      * @return 元信息列表,按 url、方法名、参数表升序
      * @throws NullPointerException     routeInstance 为 null
      * @throws IllegalArgumentException 某方法同时标注多个请求方式注解;
-     *                                  或某段路径含连续的 /,属非法路径;或三级路径都提不出段,
+     *                                  或某段路径含连续的 /,属非法路径;或各级都提不出段,
      *                                  合并退化成不受支持的根路径
      */
-    public static List<RouteHandlerMetaInfo> parse(String baseUrl, Object routeInstance, Class<?> targetClass) {
+    public static List<RouteHandlerMetaInfo> parse(String baseUrl, RouteInstance routeInstance) {
         Objects.requireNonNull(routeInstance, "The route handler instance must not be null");
-        Class<?> routeClass = targetClass != null ? targetClass : routeInstance.getClass();
+        Class<?> routeClass = routeInstance.targetClass();
         String classPath = routeClass.isAnnotationPresent(Route.class)
                 ? routeClass.getAnnotation(Route.class).value()
                 : "";
@@ -78,9 +80,9 @@ public class RouteHandlerMetaInfoHelper {
             if (hits > 1) {
                 throw new IllegalArgumentException("Route method " + method.getName() + " declares multiple request method annotations");
             }
-            // 三级一次合并:中间结果退化成根路径不算非法,只有最终结果退化成根路径才拒
-            String url = PathHelper.mergePath(baseUrl, classPath, path);
-            infos.add(new RouteHandlerMetaInfo(url, routeInstance, routeClass, method, httpMethod));
+            // 四级一次合并:中间结果退化成根路径不算非法,只有最终结果退化成根路径才拒
+            String url = PathHelper.mergePath(baseUrl, routeInstance.prefix(), classPath, path);
+            infos.add(new RouteHandlerMetaInfo(url, routeInstance.instance(), routeClass, method, httpMethod));
         }
         infos.sort(Comparator.comparing(RouteHandlerMetaInfo::url)
                 .thenComparing(info -> info.method().getName())
