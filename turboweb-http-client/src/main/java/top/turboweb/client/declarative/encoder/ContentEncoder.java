@@ -34,4 +34,11 @@ public interface ContentEncoder {
     default EncodedContent encode(MethodArgument[] methodArguments) {
         return encode(methodArguments, StandardCharsets.UTF_8);
     }
+
+    /**
+     * 支持的内容类型
+     *
+     * @return 内容类型
+     */
+    String supportedContentType();
 }

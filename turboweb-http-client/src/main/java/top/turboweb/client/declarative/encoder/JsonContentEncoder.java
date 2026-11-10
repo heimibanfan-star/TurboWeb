@@ -58,6 +58,11 @@ public class JsonContentEncoder implements ContentEncoder {
         return new EncodedContent(body, ContentType.create(ContentType.APPLICATION_JSON.getMimeType(), charset));
     }
 
+    @Override
+    public String supportedContentType() {
+        return ContentType.APPLICATION_JSON.getMimeType();
+    }
+
     /**
      * 筛选 {@link BeanJson} 参数，逐个转为映射后按参数出现顺序并入同一映射，
      * 整体序列化为 JSON 字符串；无命中参数时映射为空，序列化为空 JSON 对象。
