@@ -1,5 +1,6 @@
-package top.turboweb.client;
+package top.turboweb.client.declarative;
 
+import top.turboweb.client.core.HttpClientEngine;
 import top.turboweb.http.core.HttpAddress;
 
 import java.util.Collections;

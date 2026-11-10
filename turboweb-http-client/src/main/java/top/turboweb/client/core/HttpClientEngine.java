@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.core;
 
 import top.turboweb.http.core.ByteResponseMessage;
 import top.turboweb.http.core.HttpRequestMessage;

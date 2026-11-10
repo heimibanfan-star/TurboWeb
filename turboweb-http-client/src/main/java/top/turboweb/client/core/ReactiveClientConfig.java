@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.core;
 
 import java.time.Duration;
 import java.util.Objects;

@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.declarative;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;

@@ -1,10 +1,7 @@
-package top.turboweb.client;
+package top.turboweb.client.declarative.annotation;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.client.annotation.CommonHeader;
-import top.turboweb.client.annotation.CommonHeaders;
-import top.turboweb.client.annotation.Namespace;
 
 import java.lang.reflect.Method;
 

@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.core;
 
 /**
  * 引擎传输失败异常：聚合请求在连接建立、请求发送或响应接收任一环节失败时抛出，

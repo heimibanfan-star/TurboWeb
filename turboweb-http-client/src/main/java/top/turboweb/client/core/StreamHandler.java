@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.core;
 
 import top.turboweb.http.core.Headers;
 import top.turboweb.http.core.StatusLine;

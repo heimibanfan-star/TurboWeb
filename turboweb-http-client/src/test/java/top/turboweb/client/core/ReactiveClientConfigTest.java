@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.core;
 
 import io.netty.handler.ssl.SslContextBuilder;
 import org.junit.jupiter.api.DisplayName;

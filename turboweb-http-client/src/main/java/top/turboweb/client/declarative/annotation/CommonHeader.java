@@ -1,4 +1,4 @@
-package top.turboweb.client.annotation;
+package top.turboweb.client.declarative.annotation;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;

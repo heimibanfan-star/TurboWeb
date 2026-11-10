@@ -1,5 +1,6 @@
-package top.turboweb.client;
+package top.turboweb.client.rest;
 
+import top.turboweb.client.core.HttpClientEngine;
 import top.turboweb.http.core.ByteResponseMessage;
 import top.turboweb.http.core.HttpRequestMessage;
 import top.turboweb.http.core.HttpRequestMethod;

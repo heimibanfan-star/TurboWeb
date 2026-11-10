@@ -1,7 +1,10 @@
-package top.turboweb.client;
+package top.turboweb.client.declarative;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import top.turboweb.client.core.HttpClientEngine;
+import top.turboweb.client.core.StreamHandle;
+import top.turboweb.client.core.StreamHandler;
 import top.turboweb.http.core.ByteResponseMessage;
 import top.turboweb.http.core.HttpAddress;
 import top.turboweb.http.core.HttpRequestMessage;

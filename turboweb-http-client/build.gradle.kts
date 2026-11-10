@@ -40,12 +40,12 @@ configure<info.solidsoft.gradle.pitest.PitestPluginExtension> {
     // 本仓存在顶满 30s 的定时敏感用例，默认 1.2 倍超时窗会把慢用例误判为超时，放宽
     timeoutFactor.set(4.toBigDecimal())
     targetClasses.set(listOf(
-            "top.turboweb.client.HttpClientEngine",
-            "top.turboweb.client.StreamHandle",
-            "top.turboweb.client.StreamHandler",
-            "top.turboweb.client.ReactiveClientConfig",
-            "top.turboweb.client.ReactiveHttpClientEngine",
-            "top.turboweb.client.ClientTransportException"))
+            "top.turboweb.client.core.HttpClientEngine",
+            "top.turboweb.client.core.StreamHandle",
+            "top.turboweb.client.core.StreamHandler",
+            "top.turboweb.client.core.ReactiveClientConfig",
+            "top.turboweb.client.core.ReactiveHttpClientEngine",
+            "top.turboweb.client.core.ClientTransportException"))
     // targetTests 缺省继承 targetClasses；targetClasses 显式列类后测试类名不再匹配，
     // minion 会把测试全部过滤为 0，故按测试类所在包显式指定
     targetTests.set(listOf("top.turboweb.client.*"))

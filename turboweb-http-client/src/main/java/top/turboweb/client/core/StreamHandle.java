@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.core;
 
 /**
  * 流式请求的取消句柄：可在任意回调内或任意线程发起取消，

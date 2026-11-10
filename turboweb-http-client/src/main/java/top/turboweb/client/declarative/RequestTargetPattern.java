@@ -1,4 +1,4 @@
-package top.turboweb.client;
+package top.turboweb.client.declarative;
 
 import top.turboweb.http.core.RequestTarget;
 
