@@ -5,12 +5,12 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 扩展头条目：以头名与多值声明一条扩展头，值缺省为空数组。
- * 仅作为 {@link ExtendHeaders} 的成员值载体，不可独立标注。
+ * 公共头条目：以头名与多值声明一条公共头，值缺省为空数组。
+ * 仅作为 {@link CommonHeaders} 的成员值载体，不可独立标注。
  */
 @Target({})
 @Retention(RetentionPolicy.RUNTIME)
-public @interface Header {
+public @interface CommonHeader {
 
     /**
      * 头名。

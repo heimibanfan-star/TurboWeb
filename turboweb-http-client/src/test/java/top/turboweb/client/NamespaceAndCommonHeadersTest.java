@@ -2,8 +2,8 @@ package top.turboweb.client;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.client.annotation.ExtendHeaders;
-import top.turboweb.client.annotation.Header;
+import top.turboweb.client.annotation.CommonHeader;
+import top.turboweb.client.annotation.CommonHeaders;
 import top.turboweb.client.annotation.Namespace;
 
 import java.lang.reflect.Method;
@@ -13,18 +13,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
- * 命名空间与扩展头注解的读出用例：注解须运行期保留，
+ * 命名空间与公共头注解的读出用例：注解须运行期保留，
  * 值条目的多值缺省为空数组。
  */
-class NamespaceAndExtendHeadersTest {
+class NamespaceAndCommonHeadersTest {
 
     /**
-     * 标注夹具：类型级带命名空间与两条扩展头，其中一条多值缺省，方法级带命名空间。
+     * 标注夹具：类型级带命名空间与两条公共头，其中一条多值缺省，方法级带命名空间。
      */
     @Namespace("order")
-    @ExtendHeaders({
-            @Header(name = "X-Trace-Id", values = {"a1", "a2"}),
-            @Header(name = "X-Env")
+    @CommonHeaders({
+            @CommonHeader(name = "X-Trace-Id", values = {"a1", "a2"}),
+            @CommonHeader(name = "X-Env")
     })
     private interface OrderPort {
 
@@ -39,13 +39,13 @@ class NamespaceAndExtendHeadersTest {
         assertNotNull(namespace);
         assertEquals("order", namespace.value());
 
-        ExtendHeaders extendHeaders = OrderPort.class.getAnnotation(ExtendHeaders.class);
-        assertNotNull(extendHeaders);
-        assertEquals(2, extendHeaders.value().length);
-        assertEquals("X-Trace-Id", extendHeaders.value()[0].name());
-        assertArrayEquals(new String[]{"a1", "a2"}, extendHeaders.value()[0].values());
-        assertEquals("X-Env", extendHeaders.value()[1].name());
-        assertArrayEquals(new String[0], extendHeaders.value()[1].values());
+        CommonHeaders commonHeaders = OrderPort.class.getAnnotation(CommonHeaders.class);
+        assertNotNull(commonHeaders);
+        assertEquals(2, commonHeaders.value().length);
+        assertEquals("X-Trace-Id", commonHeaders.value()[0].name());
+        assertArrayEquals(new String[]{"a1", "a2"}, commonHeaders.value()[0].values());
+        assertEquals("X-Env", commonHeaders.value()[1].name());
+        assertArrayEquals(new String[0], commonHeaders.value()[1].values());
     }
 
     @Test
