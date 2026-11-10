@@ -7,6 +7,7 @@
 rootProject.name = "turboweb"
 include(":turboweb-websocket")
 include(":turboweb-http-server")
+include(":turboweb-http-client")
 
 include("turboweb-struct")
 include("turboweb-http-core")
