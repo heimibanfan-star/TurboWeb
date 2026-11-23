@@ -344,7 +344,7 @@ public final class RemoteHttpProxy {
      *         或占位段无对应路径参数取值时抛出
      */
     private RequestTarget resolveTarget(HttpRoute route, Class<?> declaringClass, MethodArgument[] methodArguments) {
-        String path = mergePath(basePath(declaringClass), route.path());
+        String path = PathHelper.mergePath(basePath(declaringClass), route.path());
         RequestTargetPattern pattern = new RequestTargetPattern(path);
         PathParams.Builder params = PathParams.builder();
         for (MethodArgument argument : methodArguments) {
@@ -406,48 +406,6 @@ public final class RemoteHttpProxy {
                     "Method must carry exactly one request method annotation: " + method);
         }
         return new HttpRoute(requestMethod, path);
-    }
-
-    /**
-     * 合并基础路径与方法路径并规整：两侧剥除首尾斜杠与空白后以斜杠衔接，
-     * 结果以斜杠开头；两侧均提不出路径段或合并后出现连续斜杠时拒绝。
-     *
-     * @param basePath  基础路径，可以为空
-     * @param methodPath 方法路径，可以为空
-     * @return 规整后的完整路径
-     * @throws IllegalArgumentException 当两侧均提不出路径段或出现连续斜杠时抛出
-     */
-    private static String mergePath(String basePath, String methodPath) {
-        String base = stripSlashes(basePath);
-        String method = stripSlashes(methodPath);
-        if (base.isEmpty() && method.isEmpty()) {
-            throw new IllegalArgumentException("Target path must not be empty");
-        }
-        String path = base.isEmpty() ? method : method.isEmpty() ? base : base + "/" + method;
-        if (path.contains("//")) {
-            throw new IllegalArgumentException(
-                    "Target path must not contain consecutive slashes: " + basePath + " + " + methodPath);
-        }
-        return "/" + path;
-    }
-
-    /**
-     * 剥除路径两侧的斜杠与首尾空白，空值按空串处理。
-     */
-    private static String stripSlashes(String path) {
-        if (path == null) {
-            return "";
-        }
-        String trimmed = path.trim();
-        int start = 0;
-        int end = trimmed.length();
-        while (start < end && trimmed.charAt(start) == '/') {
-            start++;
-        }
-        while (end > start && trimmed.charAt(end - 1) == '/') {
-            end--;
-        }
-        return trimmed.substring(start, end);
     }
 
     /**

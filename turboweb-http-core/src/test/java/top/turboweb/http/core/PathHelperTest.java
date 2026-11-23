@@ -1,4 +1,4 @@
-package top.turboweb.http.router;
+package top.turboweb.http.core;
 
 import org.junit.jupiter.api.Test;
 
@@ -14,11 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link PathHelper#mergePath} 的路径规整与非法路径边界。
  *
- * <p>合并规则是注解路由拼接前缀与路径的唯一入口
- * （{@code RouteHandlerMetaInfoHelper.parse} 对 @Get/@Post/… 装配时走它,一次传入多段）。
- *
  * <p>本类的职责边界:把入参拼成标准路径——以 / 开头、结尾不含 /、段间至多一个斜杠。
- * 缺前导斜杠补齐、单个尾斜杠裁除属规整;出现连续斜杠属非法路径直接拒绝,不再折叠;
+ * 缺前导斜杠补齐、单个尾斜杠裁除、首尾空白剥除属规整;出现连续斜杠属非法路径直接拒绝,不再折叠;
  * 各级入参都提不出路径段时退化成根路径,根路径不受支持同样直接拒绝,
  * 判定落在整条合并结果上而非两两合并的中间结果上。问号等路由语法字符的校验不归本类,
  * 每条断言各对应源码里的一个分支。
@@ -40,6 +37,8 @@ class PathHelperTest {
         assertThrows(IllegalArgumentException.class, () -> PathHelper.mergePath());
         assertThrows(IllegalArgumentException.class, () -> PathHelper.mergePath("", "", "/"),
                 "多段合并同样只看最终结果,三段全空退化成根");
+        assertThrows(IllegalArgumentException.class, () -> PathHelper.mergePath("  ", " "),
+                "纯空白同根路径,合起来仍是根");
     }
 
     @Test
@@ -154,7 +153,19 @@ class PathHelperTest {
 
     @Test
     void whitespaceInsideSegmentIsPreserved() {
-        assertEquals("/a b/c d", PathHelper.mergePath("/a b", "/c d"), "不做裁剪、转义与编码，只处理斜杠");
+        assertEquals("/a b/c d", PathHelper.mergePath("/a b", "/c d"), "段内空白保留，不做转义与编码，只处理斜杠与首尾空白");
+    }
+
+    @Test
+    void leadingAndTrailingWhitespaceAroundSegmentsIsTrimmed() {
+        assertEquals("/api/users", PathHelper.mergePath(" api ", "users "),
+                "各段首尾空白剥除属规整范围");
+    }
+
+    @Test
+    void whitespaceOnlySegmentIsDroppedLikeRoot() {
+        assertEquals("/users", PathHelper.mergePath("  ", "users"),
+                "纯空白段提不出路径段,不占位");
     }
 
     @Test
