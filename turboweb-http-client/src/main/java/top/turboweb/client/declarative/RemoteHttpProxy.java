@@ -9,39 +9,19 @@ import top.turboweb.client.core.HttpClientEngine;
 import top.turboweb.client.declarative.annotation.Namespace;
 import top.turboweb.client.declarative.encoder.ContentEncoder;
 import top.turboweb.client.declarative.encoder.EncodedContent;
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.ContentType;
-import top.turboweb.http.core.Headers;
-import top.turboweb.http.core.HttpAddress;
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.HttpRequestMethod;
-import top.turboweb.http.core.RequestLine;
-import top.turboweb.http.core.RequestTarget;
+import top.turboweb.client.declarative.result.DefaultReturnValueHandler;
+import top.turboweb.http.core.*;
 import top.turboweb.http.core.annotation.binder.HeaderParam;
 import top.turboweb.http.core.annotation.binder.PathParam;
 import top.turboweb.http.core.annotation.binder.QueryParam;
-import top.turboweb.http.core.annotation.router.Delete;
-import top.turboweb.http.core.annotation.router.Get;
-import top.turboweb.http.core.annotation.router.Patch;
-import top.turboweb.http.core.annotation.router.Post;
-import top.turboweb.http.core.annotation.router.Put;
-import top.turboweb.http.core.annotation.router.Route;
+import top.turboweb.http.core.annotation.router.*;
 import top.turboweb.serializer.JsonSerializer;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.net.URLEncoder;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -476,7 +456,7 @@ public final class RemoteHttpProxy {
         StringBuilder query = new StringBuilder();
         for (String name : queryParams.names()) {
             for (String value : queryParams.values(name)) {
-                if (query.length() > 0) {
+                if (!query.isEmpty()) {
                     query.append('&');
                 }
                 query.append(URLEncoder.encode(name, StandardCharsets.UTF_8))
@@ -505,26 +485,11 @@ public final class RemoteHttpProxy {
         if (body == null || body.length == 0) {
             return null;
         }
-        String text = new String(body, responseCharset(response));
+        String text = new String(body, DefaultReturnValueHandler.responseCharset(response));
         if (returnType == String.class) {
             return text;
         }
         return jsonSerializer.jsonToBean(text, returnType);
-    }
-
-    /**
-     * 解析响应字符集：响应头声明的内容类型携带字符集时取该字符集，
-     * 未声明内容类型或解析不出字符集时按 UTF-8 处理。
-     */
-    private static Charset responseCharset(ByteResponseMessage response) {
-        String contentType = response.headers().get(CONTENT_TYPE);
-        if (contentType != null) {
-            ContentType parsed = ContentType.parse(contentType);
-            if (parsed != null && parsed.getCharset() != null) {
-                return parsed.getCharset();
-            }
-        }
-        return StandardCharsets.UTF_8;
     }
 
     /**
