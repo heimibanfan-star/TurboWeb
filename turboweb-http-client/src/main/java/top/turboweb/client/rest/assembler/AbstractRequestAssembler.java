@@ -1,5 +1,6 @@
-package top.turboweb.client.rest;
+package top.turboweb.client.rest.assembler;
 
+import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestTarget;

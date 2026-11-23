@@ -1,5 +1,10 @@
-package top.turboweb.client.rest;
+package top.turboweb.client.rest.assembler;
 
+import top.turboweb.client.rest.options.AbstractRequestOptions;
+import top.turboweb.client.rest.options.BinaryField;
+import top.turboweb.client.rest.options.Field;
+import top.turboweb.client.rest.options.FormRequestOptions;
+import top.turboweb.client.rest.options.TextField;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestLine;

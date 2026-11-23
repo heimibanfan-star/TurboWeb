@@ -1,4 +1,4 @@
-package top.turboweb.client.rest;
+package top.turboweb.client.rest.options;
 
 /**
  * 请求选项的默认实现：不带请求体，仅承载查询参数与请求头。
