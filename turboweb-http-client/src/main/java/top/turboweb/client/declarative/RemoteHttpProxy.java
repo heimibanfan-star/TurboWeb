@@ -11,7 +11,6 @@ import top.turboweb.client.declarative.annotation.CommonHeaders;
 import top.turboweb.client.declarative.annotation.Namespace;
 import top.turboweb.client.declarative.encoder.ContentEncoder;
 import top.turboweb.client.declarative.encoder.EncodedContent;
-import top.turboweb.client.declarative.parameter.MethodArgument;
 import top.turboweb.client.declarative.parameter.PathParams;
 import top.turboweb.client.declarative.parameter.QueryParams;
 import top.turboweb.client.declarative.result.DefaultReturnValueHandler;

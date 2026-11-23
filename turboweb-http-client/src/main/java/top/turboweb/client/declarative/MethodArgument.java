@@ -1,4 +1,4 @@
-package top.turboweb.client.declarative.parameter;
+package top.turboweb.client.declarative;
 
 import java.lang.reflect.Parameter;
 
