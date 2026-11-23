@@ -1,6 +1,6 @@
 package top.turboweb.client.rest;
 
-import top.turboweb.client.declarative.result.DefaultReturnValueHandler;
+import top.turboweb.client.helper.ResponseCharsetHelper;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.serializer.JsonSerializer;
 
@@ -106,6 +106,6 @@ public final class ClientResult {
      * 解析解码字符集：传入字符集优先，缺位时取响应头声明值，未声明时按 UTF-8。
      */
     private Charset decodeCharset(Charset charset) {
-        return charset != null ? charset : DefaultReturnValueHandler.responseCharset(response);
+        return charset != null ? charset : ResponseCharsetHelper.responseCharset(response);
     }
 }

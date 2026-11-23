@@ -1,13 +1,12 @@
 package top.turboweb.client.declarative.result;
 
+import top.turboweb.client.helper.ResponseCharsetHelper;
 import top.turboweb.http.core.message.ByteResponseMessage;
-import top.turboweb.http.core.ContentType;
 import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.serializer.JsonSerializer;
 
 import java.lang.reflect.Method;
 import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
@@ -20,8 +19,6 @@ import java.util.Objects;
  * 返回类型为 {@code void} 或响应体为空时返回 {@code null}。</p>
  */
 public class DefaultReturnValueHandler implements ReturnValueHandler {
-
-    private static final String CONTENT_TYPE = "Content-Type";
 
     private final JsonSerializer jsonSerializer;
 
@@ -77,14 +74,6 @@ public class DefaultReturnValueHandler implements ReturnValueHandler {
      * @throws NullPointerException 当 {@code message} 为 {@code null} 时抛出
      */
     public static Charset responseCharset(ByteResponseMessage message) {
-        Objects.requireNonNull(message, "message must not be null");
-        String contentType = message.headers().get(CONTENT_TYPE);
-        if (contentType != null) {
-            ContentType parsed = ContentType.parse(contentType);
-            if (parsed != null && parsed.getCharset() != null) {
-                return parsed.getCharset();
-            }
-        }
-        return StandardCharsets.UTF_8;
+        return ResponseCharsetHelper.responseCharset(message);
     }
 }
