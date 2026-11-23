@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -155,5 +156,39 @@ class RequestHeaderMergerTest {
 
         assertEquals("t1", merged.get("X-Trace-Id"));
         assertEquals(1, merged.size());
+    }
+
+    @Test
+    @DisplayName("两层请求侧头按优先级依次覆盖并保留未重名头")
+    void higherPriorityLayerReplacesLowerPriorityValues() {
+        Map<String, String[]> common = new LinkedHashMap<>();
+        common.put("X-Env", new String[]{"class"});
+        common.put("X-Class", new String[]{"c1", "c2"});
+        Map<String, String[]> lower = new LinkedHashMap<>();
+        lower.put("X-Env", new String[]{"method"});
+        lower.put("X-Method", new String[]{"m1"});
+        Map<String, String[]> higher = new LinkedHashMap<>();
+        higher.put("x-env", new String[]{"param"});
+        higher.put("X-Param", new String[]{"p1"});
+
+        Headers merged = new RequestHeaderMerger(common).merge(lower, higher);
+
+        assertEquals(List.of("param"), merged.values("X-Env"));
+        assertEquals("m1", merged.get("X-Method"));
+        assertEquals(List.of("c1", "c2"), merged.values("X-Class"));
+        assertEquals("p1", merged.get("X-Param"));
+    }
+
+    @Test
+    @DisplayName("较高优先级层空取值数组使同名头不带取值")
+    void emptyHigherPriorityValuesClearHeader() {
+        Map<String, String[]> common = new LinkedHashMap<>();
+        common.put("X-Class", new String[]{"c1", "c2"});
+        Map<String, String[]> higher = new LinkedHashMap<>();
+        higher.put("X-Class", new String[0]);
+
+        Headers merged = new RequestHeaderMerger(common).merge(new LinkedHashMap<>(), higher);
+
+        assertFalse(merged.contains("X-Class"));
     }
 }

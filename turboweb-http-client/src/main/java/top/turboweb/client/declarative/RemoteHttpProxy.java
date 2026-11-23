@@ -6,6 +6,8 @@ import net.bytebuddy.implementation.bind.annotation.AllArguments;
 import net.bytebuddy.implementation.bind.annotation.Origin;
 import net.bytebuddy.implementation.bind.annotation.RuntimeType;
 import top.turboweb.client.core.HttpClientEngine;
+import top.turboweb.client.declarative.annotation.CommonHeader;
+import top.turboweb.client.declarative.annotation.CommonHeaders;
 import top.turboweb.client.declarative.annotation.Namespace;
 import top.turboweb.client.declarative.encoder.ContentEncoder;
 import top.turboweb.client.declarative.encoder.EncodedContent;
@@ -35,7 +37,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * 防御性拷贝。调用侧经 {@link #resolve(String)} 取命名空间地址，名称空缺或
  * 空白时回退默认地址数组。代理生成的调用拦截由本配置实例承接：从解析出的
  * 地址数组随机取一作为目标地址，按方法与声明类的请求方式标注解析请求方式与
- * 路径并渲染请求目标，装配 HeaderParam 标注参数为请求头，解析 QueryParam
+ * 路径并渲染请求目标，按声明类与方法上的 CommonHeaders 标注及 HeaderParam
+ * 标注参数装配请求头（声明类优先级最低，方法次之，参数最高），解析 QueryParam
  * 标注参数为查询参数，按请求头声明的类型选择内容编码器（类型匹配不区分
  * 大小写，优先自定义策略表，未声明或类型为 json 时回退默认编码器）编码请求体，
  * 以地址、目标路径与查询参数拼出完整请求地址装配请求消息交由引擎发送，
@@ -194,22 +197,86 @@ public final class RemoteHttpProxy {
     }
 
     /**
-     * 装配方法调用的请求头：取 {@link HeaderParam} 标注参数按标注名装配为
-     * 头容器，同名标注参数的取值并入同一头按序多值，头名匹配按容器口径
-     * 不区分大小写；取值为 {@code null} 的标注参数不参与装配。
+     * 装配方法调用的请求头：声明类上的 {@link CommonHeaders} 标注优先级最低，
+     * 方法上的 {@link CommonHeaders} 标注次之，{@link HeaderParam} 标注参数最高；
+     * 同名头（大小写不敏感）由高优先级层整体替代低优先级层取值，
+     * 高优先级层声明为空取值时该头不带取值。
+     * 同一层内同名条目的取值按声明顺序并入同一头，取值为 {@code null} 的标注参数
+     * 不参与装配。
+     *
+     * @param method          被调方法，不能为 {@code null}
+     * @param declaringClass  方法声明类，不能为 {@code null}
+     * @param methodArguments 方法实参数组
+     * @return 装配出的头容器，三层均无命中时为空头容器
+     */
+    private Headers resolveHeaders(Method method, Class<?> declaringClass, MethodArgument[] methodArguments) {
+        Objects.requireNonNull(method, "method must not be null");
+        Objects.requireNonNull(declaringClass, "declaringClass must not be null");
+        RequestHeaderMerger merger = new RequestHeaderMerger(
+                commonHeaders(declaringClass.getAnnotation(CommonHeaders.class)));
+        return merger.merge(
+                commonHeaders(method.getAnnotation(CommonHeaders.class)),
+                headerParams(methodArguments));
+    }
+
+    /**
+     * 将 {@link CommonHeaders} 标注的条目聚合为头名到多值的映射：同名条目按声明
+     * 顺序并入同一头，条目按声明顺序排列；未标注时返回空映射。
+     *
+     * @param annotation 公共头标注，可为 {@code null}
+     * @return 头名到多值的映射
+     */
+    private static Map<String, String[]> commonHeaders(CommonHeaders annotation) {
+        Map<String, String[]> headers = new LinkedHashMap<>();
+        if (annotation == null) {
+            return headers;
+        }
+        for (CommonHeader entry : annotation.value()) {
+            headerValues(headers, entry.name(), entry.values());
+        }
+        return headers;
+    }
+
+    /**
+     * 将 {@link HeaderParam} 标注参数聚合为头名到多值的映射：同名标注参数的取值
+     * 按参数顺序并入同一头，取值为 {@code null} 的标注参数不参与聚合。
      *
      * @param methodArguments 方法实参数组
-     * @return 装配出的头容器，无命中参数时为空头容器
+     * @return 头名到多值的映射
      */
-    private Headers resolveHeaders(MethodArgument[] methodArguments) {
-        Headers headers = new Headers();
+    private static Map<String, String[]> headerParams(MethodArgument[] methodArguments) {
+        Map<String, String[]> headers = new LinkedHashMap<>();
         for (MethodArgument argument : methodArguments) {
             HeaderParam headerParam = argument.parameter().getAnnotation(HeaderParam.class);
             if (headerParam != null && argument.argument() != null) {
-                headers.add(headerParam.value(), String.valueOf(argument.argument()));
+                headerValues(headers, headerParam.value(),
+                        new String[]{String.valueOf(argument.argument())});
             }
         }
         return headers;
+    }
+
+    /**
+     * 把头名与取值并入映射：已有同名头（大小写不敏感）时取值按顺序追加，
+     * 无同名头时按入参原文新建条目。
+     */
+    private static void headerValues(Map<String, String[]> headers, String name, String[] values) {
+        for (Map.Entry<String, String[]> entry : headers.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(name)) {
+                entry.setValue(concat(entry.getValue(), values));
+                return;
+            }
+        }
+        headers.put(name, values.clone());
+    }
+
+    /**
+     * 拼接两段取值数组。
+     */
+    private static String[] concat(String[] first, String[] second) {
+        String[] result = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, result, first.length, second.length);
+        return result;
     }
 
     /**
@@ -499,7 +566,7 @@ public final class RemoteHttpProxy {
      * 代理调用的拦截入口：经 {@link #resolve(Method, Class)} 解析命名空间地址数组
      * 并随机取一作为目标地址，经 {@link #resolveRoute(Method)} 解析请求方式与路径，
      * 经 {@link #resolveTarget(HttpRoute, Class, MethodArgument[])} 渲染请求目标，
-     * 经 {@link #resolveHeaders(MethodArgument[])} 装配请求头，
+     * 经 {@link #resolveHeaders(Method, Class, MethodArgument[])} 装配请求头，
      * 经 {@link #resolveQueryParams(MethodArgument[])} 解析查询参数，
      * 经 {@link #resolveEncoder(Headers)} 按请求头声明类型选择内容编码器编码请求体，
      * 装配请求消息交由引擎发送后经 {@link #decodeResponse(Method, ByteResponseMessage)}
@@ -516,7 +583,7 @@ public final class RemoteHttpProxy {
         MethodArgument[] methodArguments = pairArguments(method, args);
         HttpRoute route = resolveRoute(method);
         RequestTarget target = resolveTarget(route, method.getDeclaringClass(), methodArguments);
-        Headers headers = resolveHeaders(methodArguments);
+        Headers headers = resolveHeaders(method, method.getDeclaringClass(), methodArguments);
         QueryParams queryParams = resolveQueryParams(methodArguments);
         ContentEncoder encoder = resolveEncoder(headers);
         EncodedContent encoded = encoder.encode(methodArguments);
