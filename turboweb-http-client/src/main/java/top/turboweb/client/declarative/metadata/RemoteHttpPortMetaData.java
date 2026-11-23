@@ -1,4 +1,4 @@
-package top.turboweb.client.declarative;
+package top.turboweb.client.declarative.metadata;
 
 import top.turboweb.http.core.ByteRequestMessage;
 import top.turboweb.http.core.HttpRequestMethod;

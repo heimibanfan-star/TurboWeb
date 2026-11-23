@@ -1,6 +1,6 @@
 package top.turboweb.client.declarative.encoder;
 
-import top.turboweb.client.declarative.MethodArgument;
+import top.turboweb.client.declarative.metadata.MethodArgument;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;

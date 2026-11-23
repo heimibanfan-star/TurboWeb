@@ -2,7 +2,7 @@ package top.turboweb.client.declarative.encoder;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.client.declarative.MethodArgument;
+import top.turboweb.client.declarative.metadata.MethodArgument;
 import top.turboweb.http.core.annotation.binder.BeanJson;
 import top.turboweb.serializer.JacksonJsonSerializer;
 

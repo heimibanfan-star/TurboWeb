@@ -1,4 +1,4 @@
-package top.turboweb.client.declarative;
+package top.turboweb.client.declarative.metadata;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

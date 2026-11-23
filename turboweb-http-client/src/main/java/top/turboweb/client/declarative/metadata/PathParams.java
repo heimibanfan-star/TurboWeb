@@ -1,4 +1,4 @@
-package top.turboweb.client.declarative;
+package top.turboweb.client.declarative.metadata;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;

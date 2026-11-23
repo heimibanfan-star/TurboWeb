@@ -1,5 +1,6 @@
 package top.turboweb.client.declarative;
 
+import top.turboweb.client.declarative.metadata.PathParams;
 import top.turboweb.http.core.RequestTarget;
 
 import java.net.URLEncoder;
