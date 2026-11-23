@@ -1,7 +1,6 @@
 package top.turboweb.client.rest;
 
 import top.turboweb.client.core.HttpClientEngine;
-import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestLine;
@@ -21,8 +20,8 @@ import java.util.Objects;
  *
  * <p>请求体的编码归本类：{@code null} 表示无请求体；{@code byte[]} 按原文发送
  * 且不改写 Content-Type；其余对象一律 JSON 序列化并以 UTF-8 编码发送，
- * 自动补 Content-Type 为 application/json。响应直接透出引擎聚合的
- * {@link ByteResponseMessage}，状态码裁决与响应体解码归调用方。</p>
+ * 自动补 Content-Type 为 application/json。响应包装为 {@link ClientResult} 返回，
+ * 状态码裁决经 {@link ClientResult#response()} 读取，响应体经其结果方法按需解码。</p>
  *
  * <p>携带 baseUrl 时请求路径与 baseUrl 拼接为完整目标（baseUrl 去尾部斜杠、
  * 路径补前导斜杠）；未携带时路径须为绝对地址，由引擎校验。本类自身无可变状态，
@@ -79,9 +78,9 @@ public class RestHttpClient {
      * 发起 GET 请求，无请求体。
      *
      * @param path 请求路径
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage get(String path) {
+    public ClientResult get(String path) {
         return request(path, HttpRequestMethod.GET, null);
     }
 
@@ -90,9 +89,9 @@ public class RestHttpClient {
      *
      * @param path 请求路径
      * @param data 请求体数据，编码规则见类说明
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage get(String path, Object data) {
+    public ClientResult get(String path, Object data) {
         return request(path, HttpRequestMethod.GET, data);
     }
 
@@ -100,9 +99,9 @@ public class RestHttpClient {
      * 发起 POST 请求，无请求体。
      *
      * @param path 请求路径
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage post(String path) {
+    public ClientResult post(String path) {
         return request(path, HttpRequestMethod.POST, null);
     }
 
@@ -111,9 +110,9 @@ public class RestHttpClient {
      *
      * @param path 请求路径
      * @param data 请求体数据，编码规则见类说明
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage post(String path, Object data) {
+    public ClientResult post(String path, Object data) {
         return request(path, HttpRequestMethod.POST, data);
     }
 
@@ -121,9 +120,9 @@ public class RestHttpClient {
      * 发起 PUT 请求，无请求体。
      *
      * @param path 请求路径
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage put(String path) {
+    public ClientResult put(String path) {
         return request(path, HttpRequestMethod.PUT, null);
     }
 
@@ -132,9 +131,9 @@ public class RestHttpClient {
      *
      * @param path 请求路径
      * @param data 请求体数据，编码规则见类说明
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage put(String path, Object data) {
+    public ClientResult put(String path, Object data) {
         return request(path, HttpRequestMethod.PUT, data);
     }
 
@@ -142,9 +141,9 @@ public class RestHttpClient {
      * 发起 DELETE 请求，无请求体。
      *
      * @param path 请求路径
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage delete(String path) {
+    public ClientResult delete(String path) {
         return request(path, HttpRequestMethod.DELETE, null);
     }
 
@@ -153,9 +152,9 @@ public class RestHttpClient {
      *
      * @param path 请求路径
      * @param data 请求体数据，编码规则见类说明
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage delete(String path, Object data) {
+    public ClientResult delete(String path, Object data) {
         return request(path, HttpRequestMethod.DELETE, data);
     }
 
@@ -163,9 +162,9 @@ public class RestHttpClient {
      * 发起 PATCH 请求，无请求体。
      *
      * @param path 请求路径
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage patch(String path) {
+    public ClientResult patch(String path) {
         return request(path, HttpRequestMethod.PATCH, null);
     }
 
@@ -174,9 +173,9 @@ public class RestHttpClient {
      *
      * @param path 请求路径
      * @param data 请求体数据，编码规则见类说明
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage patch(String path, Object data) {
+    public ClientResult patch(String path, Object data) {
         return request(path, HttpRequestMethod.PATCH, data);
     }
 
@@ -185,9 +184,9 @@ public class RestHttpClient {
      *
      * @param path   请求路径
      * @param method 请求方式
-     * @return 响应消息
+     * @return 客户端结果
      */
-    public ByteResponseMessage request(String path, HttpRequestMethod method) {
+    public ClientResult request(String path, HttpRequestMethod method) {
         return request(path, method, null);
     }
 
@@ -197,10 +196,10 @@ public class RestHttpClient {
      * @param path   请求路径
      * @param method 请求方式，不能为 {@code null}
      * @param data   请求体数据；{@code null} 表示无请求体
-     * @return 响应消息，状态码裁决与响应体解码归调用方
+     * @return 客户端结果，状态码裁决与响应体解码归调用方
      * @throws NullPointerException 当 {@code path} 或 {@code method} 为 {@code null} 时抛出
      */
-    public ByteResponseMessage request(String path, HttpRequestMethod method, Object data) {
+    public ClientResult request(String path, HttpRequestMethod method, Object data) {
         return send(method, resolveUrl(path), data);
     }
 
@@ -220,7 +219,7 @@ public class RestHttpClient {
      * 编码请求体并交由引擎发送：{@code null} 无体；{@code byte[]} 原样；
      * 其余 JSON 序列化并自动补 Content-Type。
      */
-    private ByteResponseMessage send(HttpRequestMethod method, String url, Object data) {
+    private ClientResult send(HttpRequestMethod method, String url, Object data) {
         byte[] body;
         if (data == null) {
             body = EMPTY_BODY;
@@ -234,7 +233,7 @@ public class RestHttpClient {
         if (data != null && !(data instanceof byte[])) {
             message.headers().set(CONTENT_TYPE, APPLICATION_JSON);
         }
-        return engine.request(message);
+        return new ClientResult(engine.request(message), jsonSerializer);
     }
 
     /**

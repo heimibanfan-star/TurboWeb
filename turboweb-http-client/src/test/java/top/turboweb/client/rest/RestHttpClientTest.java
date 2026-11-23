@@ -93,10 +93,10 @@ class RestHttpClientTest {
     /**
      * 建立随用例关闭的本机 HTTP 对端。
      */
-    private HttpServer newServer(String path, Map<String, String> seen) throws IOException {
+    private HttpServer newServer(Map<String, String> seen) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.setExecutor(Executors.newCachedThreadPool());
-        server.createContext(path, exchange -> {
+        server.createContext("/echo", exchange -> {
             try {
                 String lengthHeader = exchange.getRequestHeaders().getFirst("Content-Length");
                 byte[] body = lengthHeader != null && Integer.parseInt(lengthHeader) > 0
@@ -305,8 +305,9 @@ class RestHttpClientTest {
     @DisplayName("构造校验：引擎与序列化器为空拒绝")
     void constructorRejectsNullEngineAndSerializer() {
         assertThrows(NullPointerException.class, () -> new RestHttpClient(null));
-        CapturingEngine engine = new CapturingEngine();
-        assertThrows(NullPointerException.class, () -> new RestHttpClient(engine, null, null));
+        try (CapturingEngine engine = new CapturingEngine()) {
+            assertThrows(NullPointerException.class, () -> new RestHttpClient(engine, null, null));
+        }
     }
 
     @Test
@@ -320,33 +321,33 @@ class RestHttpClientTest {
     @DisplayName("端到端：POST JSON 请求体与 Content-Type 到达服务端，响应体透出")
     void postJsonEndToEnd() throws IOException {
         Map<String, String> seen = Collections.synchronizedMap(new HashMap<>());
-        HttpServer server = newServer("/echo", seen);
+        HttpServer server = newServer(seen);
         int port = server.getAddress().getPort();
         RestHttpClient client = new RestHttpClient(newEngine(), "http://127.0.0.1:" + port);
 
-        ByteResponseMessage response = client.post("/echo", Map.of("name", "turbo"));
+        ClientResult result = client.post("/echo", Map.of("name", "turbo"));
 
         assertEquals("POST", seen.get("method"));
         assertEquals("application/json", seen.get("content-type"));
         assertTrue(seen.get("body").contains("\"name\":\"turbo\""));
-        assertEquals(StatusLine.OK.code(), response.statusLine().code());
-        assertEquals("echo-ok", new String(response.content(), StandardCharsets.UTF_8));
+        assertEquals(StatusLine.OK.code(), result.response().statusLine().code());
+        assertEquals("echo-ok", result.string());
     }
 
     @Test
     @DisplayName("端到端：GET 无请求体不带 Content-Type")
     void getWithoutBodyEndToEnd() throws IOException {
         Map<String, String> seen = Collections.synchronizedMap(new HashMap<>());
-        HttpServer server = newServer("/echo", seen);
+        HttpServer server = newServer(seen);
         int port = server.getAddress().getPort();
         RestHttpClient client = new RestHttpClient(newEngine(), "http://127.0.0.1:" + port);
 
-        ByteResponseMessage response = client.get("/echo");
+        ClientResult result = client.get("/echo");
 
         assertEquals("GET", seen.get("method"));
         assertNull(seen.get("content-type"));
         assertEquals("", seen.get("body"));
-        assertEquals(StatusLine.OK.code(), response.statusLine().code());
+        assertEquals(StatusLine.OK.code(), result.response().statusLine().code());
     }
 
     @Test
@@ -355,9 +356,10 @@ class RestHttpClientTest {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = new RestHttpClient(engine);
 
-        ByteResponseMessage response = client.get("http://example.com/api");
+        ClientResult result = client.get("http://example.com/api");
 
-        assertEquals("fake-body", new String(response.content(), StandardCharsets.UTF_8));
-        assertEquals(StatusLine.OK.code(), response.statusLine().code());
+        assertEquals("fake-body", result.string());
+        assertEquals("fake-body", new String(result.bytes(), StandardCharsets.UTF_8));
+        assertEquals(StatusLine.OK.code(), result.response().statusLine().code());
     }
 }
