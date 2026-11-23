@@ -22,6 +22,7 @@ import top.turboweb.http.core.message.StatusLine;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,9 +31,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 基于 reactor-netty 响应式客户端的引擎实现：构造期按 {@link ReactiveClientConfig}
+ * 基于 reactor-netty 响应式客户端的引擎实现：建造期按 {@link ReactiveClientConfig}
  * 一次性装配共享的 {@link HttpClient}，聚合与流式两入口共用同一传输逻辑——
  * {@link #request(HttpRequestMessage)} 挂聚合回调经 {@link #stream} 发起，阻塞等待终态后构造消息。
+ *
+ * <p>引擎经 {@link #builder()} 建造：传输配置整份交由 {@link ReactiveClientConfig}，
+ * 请求拦截器按注册顺序累积，构建期定型为不可修改列表。拦截在 {@link #stream} 上线前执行，
+ * 对聚合与流式两入口同时生效，同类按注册顺序依次调用，后注册者看到先注册者改写后的请求头。</p>
  *
  * <p>事件循环组恒由引擎按 eventLoopCount 自建自管；连接池未透传时按配置数值内部装配，
  * 透传则直接使用。{@link #close()} 只释放引擎自建的资源，透传的连接池不归引擎释放。
@@ -47,16 +52,17 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
     private final ConnectionProvider connectionProvider;
     private final LoopResources loopResources;
     private final boolean ownConnectionProvider;
+    private final List<HttpClientInterceptor> interceptors;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     /**
-     * 以给定配置装配引擎：连接池、事件循环组与客户端各配置项在此一次性定型。
+     * 按建造者收集的配置与拦截器装配引擎：连接池、事件循环组与客户端各配置项在此一次性定型。
      *
-     * @param config 传输配置，不能为空
-     * @throws NullPointerException 当 {@code config} 为 {@code null} 时抛出
+     * @param builder 已收集完配置的建造者
      */
-    public ReactiveHttpClientEngine(ReactiveClientConfig config) {
-        Objects.requireNonNull(config, "config must not be null");
+    private ReactiveHttpClientEngine(Builder builder) {
+        ReactiveClientConfig config = builder.config;
+        this.interceptors = List.copyOf(builder.interceptors);
         this.ownConnectionProvider = config.connectionProvider() == null;
         this.connectionProvider = ownConnectionProvider
                 ? buildConnectionProvider(config)
@@ -85,6 +91,15 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
             client = client.proxy(config.proxyOptions());
         }
         this.httpClient = client;
+    }
+
+    /**
+     * 创建引擎建造者：未设置传输配置时取 {@link ReactiveClientConfig} 的缺省配置，拦截器为空。
+     *
+     * @return 新建造者
+     */
+    public static Builder builder() {
+        return new Builder();
     }
 
     /**
@@ -133,6 +148,10 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
         String uri = request.requestLine().target().raw();
         if (!URI.create(uri).isAbsolute()) {
             throw new IllegalArgumentException("请求目标必须是绝对地址: " + uri);
+        }
+
+        for (HttpClientInterceptor interceptor : interceptors) {
+            interceptor.interceptRequest(request);
         }
 
         byte[] body = request.content();
@@ -281,6 +300,50 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
          */
         byte[] aggregated() {
             return buffer.toByteArray();
+        }
+    }
+
+    /**
+     * {@link ReactiveHttpClientEngine} 的建造者：传输配置整份交由 {@link ReactiveClientConfig}，
+     * 拦截器按注册顺序累积；重复设置配置时以最后一次为准，未设置时取缺省配置。
+     */
+    public static final class Builder {
+
+        private ReactiveClientConfig config = ReactiveClientConfig.builder().build();
+        private final List<HttpClientInterceptor> interceptors = new ArrayList<>();
+
+        private Builder() {
+        }
+
+        /**
+         * 设置传输配置。
+         *
+         * @param config 传输配置，不能为空
+         * @throws NullPointerException 当 {@code config} 为 {@code null} 时抛出
+         */
+        public Builder config(ReactiveClientConfig config) {
+            this.config = Objects.requireNonNull(config, "config must not be null");
+            return this;
+        }
+
+        /**
+         * 注册请求拦截器：按注册顺序累积，构建时定型为不可修改列表。
+         *
+         * @param interceptor 请求拦截器，不能为空
+         * @throws NullPointerException 当 {@code interceptor} 为 {@code null} 时抛出
+         */
+        public Builder interceptor(HttpClientInterceptor interceptor) {
+            this.interceptors.add(Objects.requireNonNull(interceptor, "interceptor must not be null"));
+            return this;
+        }
+
+        /**
+         * 构建引擎。
+         *
+         * @return 新建引擎
+         */
+        public ReactiveHttpClientEngine build() {
+            return new ReactiveHttpClientEngine(this);
         }
     }
 }

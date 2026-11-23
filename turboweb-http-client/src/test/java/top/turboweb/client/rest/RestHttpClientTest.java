@@ -83,7 +83,9 @@ class RestHttpClientTest {
      * 建立随用例关闭的传输引擎。
      */
     private ReactiveHttpClientEngine newEngine() {
-        ReactiveHttpClientEngine engine = new ReactiveHttpClientEngine(ReactiveClientConfig.builder().build());
+        ReactiveHttpClientEngine engine = ReactiveHttpClientEngine.builder()
+                .config(ReactiveClientConfig.builder().build())
+                .build();
         closeables.add(engine);
         return engine;
     }

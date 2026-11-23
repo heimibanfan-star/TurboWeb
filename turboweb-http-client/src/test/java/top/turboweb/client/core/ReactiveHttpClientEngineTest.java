@@ -15,6 +15,7 @@ import reactor.netty.transport.ProxyProvider;
 import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.Headers;
+import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestLine;
 import top.turboweb.http.core.message.RequestTarget;
@@ -171,13 +172,25 @@ class ReactiveHttpClientEngineTest {
     private ReactiveHttpClientEngine newEngine(Consumer<ReactiveClientConfig.Builder> customizer) {
         ReactiveClientConfig.Builder builder = ReactiveClientConfig.builder();
         customizer.accept(builder);
-        ReactiveHttpClientEngine engine = new ReactiveHttpClientEngine(builder.build());
+        ReactiveHttpClientEngine engine = ReactiveHttpClientEngine.builder()
+                .config(builder.build())
+                .build();
         engines.add(engine);
         return engine;
     }
 
     private ReactiveHttpClientEngine newEngine() {
         return newEngine(builder -> { });
+    }
+
+    private ReactiveHttpClientEngine newEngineWithInterceptors(HttpClientInterceptor... interceptors) {
+        ReactiveHttpClientEngine.Builder builder = ReactiveHttpClientEngine.builder();
+        for (HttpClientInterceptor interceptor : interceptors) {
+            builder.interceptor(interceptor);
+        }
+        ReactiveHttpClientEngine engine = builder.build();
+        engines.add(engine);
+        return engine;
     }
 
     private String uri(String path) {
@@ -209,7 +222,13 @@ class ReactiveHttpClientEngineTest {
         @Test
         @DisplayName("配置为空拒绝")
         void nullConfigRejected() {
-            assertThrows(NullPointerException.class, () -> new ReactiveHttpClientEngine(null));
+            assertThrows(NullPointerException.class, () -> ReactiveHttpClientEngine.builder().config(null));
+        }
+
+        @Test
+        @DisplayName("拦截器为空拒绝")
+        void nullInterceptorRejected() {
+            assertThrows(NullPointerException.class, () -> ReactiveHttpClientEngine.builder().interceptor(null));
         }
 
         @Test
@@ -636,6 +655,86 @@ class ReactiveHttpClientEngineTest {
                     .type(ProxyProvider.Proxy.HTTP)
                     .host("127.0.0.1").port(1)))
                     .close();
+        }
+    }
+
+    @Nested
+    @DisplayName("请求拦截")
+    class RequestInterception {
+
+        @Test
+        @DisplayName("拦截器在请求上线前改写请求头")
+        void interceptorRewritesHeadersBeforeSend() {
+            ReactiveHttpClientEngine engine = newEngineWithInterceptors(new HttpClientInterceptor() {
+                @Override
+                public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                    request.headers().set("X-Custom", "intercepted");
+                }
+            });
+
+            engine.request(get(uri("/echo")));
+
+            assertEquals("intercepted", seen.get("x-custom"));
+        }
+
+        @Test
+        @DisplayName("多个拦截器按注册顺序执行，后注册者看到先前改写")
+        void interceptorsRunInRegistrationOrder() {
+            StringBuilder trace = new StringBuilder();
+            ReactiveHttpClientEngine engine = newEngineWithInterceptors(
+                    new HttpClientInterceptor() {
+                        @Override
+                        public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                            trace.append("first:");
+                            request.headers().set("X-Custom", "first");
+                        }
+                    },
+                    new HttpClientInterceptor() {
+                        @Override
+                        public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                            trace.append("second:").append(request.headers().get("X-Custom"));
+                            request.headers().set("X-Custom", "second");
+                        }
+                    });
+
+            engine.request(get(uri("/echo")));
+
+            assertEquals("first:second:first", trace.toString());
+            assertEquals("second", seen.get("x-custom"));
+        }
+
+        @Test
+        @DisplayName("流式请求同样经过拦截器")
+        void streamingRequestsAreInterceptedToo() throws Exception {
+            ReactiveHttpClientEngine engine = newEngineWithInterceptors(new HttpClientInterceptor() {
+                @Override
+                public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                    request.headers().set("X-Custom", "streamed");
+                }
+            });
+            RecordingHandler handler = new RecordingHandler();
+
+            engine.stream(get(uri("/echo")), handler);
+            assertTrue(handler.terminal.await(5, TimeUnit.SECONDS));
+
+            assertEquals("complete", handler.terminalKind.get());
+            assertEquals("streamed", seen.get("x-custom"));
+        }
+
+        @Test
+        @DisplayName("拦截器抛出的异常直接透出，请求不上线")
+        void interceptorFailureAbortsBeforeSend() {
+            ReactiveHttpClientEngine engine = newEngineWithInterceptors(new HttpClientInterceptor() {
+                @Override
+                public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                    throw new IllegalStateException("拦截拒绝");
+                }
+            });
+
+            IllegalStateException e = assertThrows(IllegalStateException.class,
+                    () -> engine.request(get(uri("/echo"))));
+
+            assertEquals("拦截拒绝", e.getMessage());
         }
     }
 
