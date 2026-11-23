@@ -2,7 +2,7 @@ package top.turboweb.client.declarative;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.client.declarative.metadata.PathParams;
+import top.turboweb.client.declarative.parameter.PathParams;
 import top.turboweb.http.core.RequestTarget;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

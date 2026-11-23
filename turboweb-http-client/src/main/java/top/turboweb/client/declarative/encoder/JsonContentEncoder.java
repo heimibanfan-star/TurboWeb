@@ -2,7 +2,7 @@ package top.turboweb.client.declarative.encoder;
 
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
-import top.turboweb.client.declarative.metadata.MethodArgument;
+import top.turboweb.client.declarative.parameter.MethodArgument;
 import top.turboweb.http.core.ContentType;
 import top.turboweb.http.core.annotation.binder.BeanJson;
 import top.turboweb.serializer.JsonSerializer;

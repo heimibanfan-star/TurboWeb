@@ -1,4 +1,4 @@
-package top.turboweb.client.declarative.metadata;
+package top.turboweb.client.declarative.parameter;
 
 import java.util.ArrayList;
 import java.util.Collections;
