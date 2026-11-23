@@ -2,11 +2,8 @@ package top.turboweb.http.router;
 
 import io.netty.handler.codec.http.HttpMethod;
 import top.turboweb.http.core.PathHelper;
-import top.turboweb.http.core.annotation.router.Delete;
-import top.turboweb.http.core.annotation.router.Get;
-import top.turboweb.http.core.annotation.router.Patch;
-import top.turboweb.http.core.annotation.router.Post;
-import top.turboweb.http.core.annotation.router.Put;
+import top.turboweb.http.core.RouteAnnotationHelper;
+import top.turboweb.http.core.RouteBinding;
 import top.turboweb.http.core.annotation.router.Route;
 
 import java.lang.reflect.Method;
@@ -46,44 +43,14 @@ public class RouteHandlerMetaInfoHelper {
                 : "";
         List<RouteHandlerMetaInfo> infos = new ArrayList<>();
         for (Method method : routeClass.getMethods()) {
-            String path = null;
-            // 逐个探测五种请求方式注解,命中即记录其路径与对应的请求方式;命中多个由下方拒绝
-            HttpMethod httpMethod = null;
-            int hits = 0;
-            if (method.isAnnotationPresent(Get.class)) {
-                path = method.getAnnotation(Get.class).value();
-                httpMethod = HttpMethod.GET;
-                hits++;
-            }
-            if (method.isAnnotationPresent(Post.class)) {
-                path = method.getAnnotation(Post.class).value();
-                httpMethod = HttpMethod.POST;
-                hits++;
-            }
-            if (method.isAnnotationPresent(Put.class)) {
-                path = method.getAnnotation(Put.class).value();
-                httpMethod = HttpMethod.PUT;
-                hits++;
-            }
-            if (method.isAnnotationPresent(Patch.class)) {
-                path = method.getAnnotation(Patch.class).value();
-                httpMethod = HttpMethod.PATCH;
-                hits++;
-            }
-            if (method.isAnnotationPresent(Delete.class)) {
-                path = method.getAnnotation(Delete.class).value();
-                httpMethod = HttpMethod.DELETE;
-                hits++;
-            }
-            if (hits == 0) {
+            RouteBinding binding = RouteAnnotationHelper.resolve(method);
+            if (binding == null) {
                 continue;
             }
-            if (hits > 1) {
-                throw new IllegalArgumentException("Route method " + method.getName() + " declares multiple request method annotations");
-            }
             // 四级一次合并:中间结果退化成根路径不算非法,只有最终结果退化成根路径才拒
-            String url = PathHelper.mergePath(baseUrl, routeInstance.prefix(), classPath, path);
-            infos.add(new RouteHandlerMetaInfo(url, routeInstance.instance(), routeClass, method, httpMethod));
+            String url = PathHelper.mergePath(baseUrl, routeInstance.prefix(), classPath, binding.path());
+            infos.add(new RouteHandlerMetaInfo(url, routeInstance.instance(), routeClass, method,
+                    HttpMethod.valueOf(binding.method().name())));
         }
         infos.sort(Comparator.comparing(RouteHandlerMetaInfo::url)
                 .thenComparing(info -> info.method().getName())

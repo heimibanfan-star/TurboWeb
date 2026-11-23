@@ -343,7 +343,7 @@ public final class RemoteHttpProxy {
      * @throws IllegalArgumentException 当合并路径为空或含非法形态，
      *         或占位段无对应路径参数取值时抛出
      */
-    private RequestTarget resolveTarget(HttpRoute route, Class<?> declaringClass, MethodArgument[] methodArguments) {
+    private RequestTarget resolveTarget(RouteBinding route, Class<?> declaringClass, MethodArgument[] methodArguments) {
         String path = PathHelper.mergePath(basePath(declaringClass), route.path());
         RequestTargetPattern pattern = new RequestTargetPattern(path);
         PathParams.Builder params = PathParams.builder();
@@ -370,42 +370,15 @@ public final class RemoteHttpProxy {
      *
      * @param method 被调方法
      * @return 请求方式与标注路径的路由绑定
-     * @throws IllegalArgumentException 当方法缺少或带有多个请求方式标注时抛出
+     * @throws IllegalArgumentException 当方法缺少请求方式标注时抛出
      */
-    private static HttpRoute resolveRoute(Method method) {
-        HttpRequestMethod requestMethod = null;
-        String path = null;
-        int count = 0;
-        if (method.isAnnotationPresent(Get.class)) {
-            count++;
-            requestMethod = HttpRequestMethod.GET;
-            path = method.getAnnotation(Get.class).value();
-        }
-        if (method.isAnnotationPresent(Post.class)) {
-            count++;
-            requestMethod = HttpRequestMethod.POST;
-            path = method.getAnnotation(Post.class).value();
-        }
-        if (method.isAnnotationPresent(Put.class)) {
-            count++;
-            requestMethod = HttpRequestMethod.PUT;
-            path = method.getAnnotation(Put.class).value();
-        }
-        if (method.isAnnotationPresent(Delete.class)) {
-            count++;
-            requestMethod = HttpRequestMethod.DELETE;
-            path = method.getAnnotation(Delete.class).value();
-        }
-        if (method.isAnnotationPresent(Patch.class)) {
-            count++;
-            requestMethod = HttpRequestMethod.PATCH;
-            path = method.getAnnotation(Patch.class).value();
-        }
-        if (count != 1) {
+    private static RouteBinding resolveRoute(Method method) {
+        RouteBinding binding = RouteAnnotationHelper.resolve(method);
+        if (binding == null) {
             throw new IllegalArgumentException(
                     "Method must carry exactly one request method annotation: " + method);
         }
-        return new HttpRoute(requestMethod, path);
+        return binding;
     }
 
     /**
@@ -539,7 +512,7 @@ public final class RemoteHttpProxy {
     public Object intercept(@Origin Method method, @AllArguments Object[] args) {
         HttpAddress address = selectAddress(resolve(method, method.getDeclaringClass()));
         MethodArgument[] methodArguments = pairArguments(method, args);
-        HttpRoute route = resolveRoute(method);
+        RouteBinding route = resolveRoute(method);
         RequestTarget target = resolveTarget(route, method.getDeclaringClass(), methodArguments);
         Headers headers = resolveHeaders(method, method.getDeclaringClass(), methodArguments);
         QueryParams queryParams = resolveQueryParams(methodArguments);
@@ -551,12 +524,6 @@ public final class RemoteHttpProxy {
                 encoder.supportedContentType(), Arrays.toString(args));
         ByteResponseMessage response = send(address, route.method(), target, queryParams, headers, encoded);
         return decodeResponse(method, response);
-    }
-
-    /**
-     * 方法路由绑定：请求方式标注解析出的请求方式与路径二元组，拦截期一次解析定型。
-     */
-    private record HttpRoute(HttpRequestMethod method, String path) {
     }
 
     /**
