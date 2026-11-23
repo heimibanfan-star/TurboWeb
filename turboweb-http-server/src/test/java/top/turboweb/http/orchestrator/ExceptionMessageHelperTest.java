@@ -2,7 +2,7 @@ package top.turboweb.http.orchestrator;
 
 import io.netty.handler.codec.http.HttpResponseStatus;
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.StatusLine;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;

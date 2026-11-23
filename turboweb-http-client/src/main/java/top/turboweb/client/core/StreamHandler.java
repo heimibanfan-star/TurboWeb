@@ -1,7 +1,7 @@
 package top.turboweb.client.core;
 
-import top.turboweb.http.core.Headers;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.Headers;
+import top.turboweb.http.core.message.StatusLine;
 
 /**
  * 流式响应回调：响应头、响应体分块与终态按到达顺序依次回调，

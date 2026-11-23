@@ -2,10 +2,10 @@ package top.turboweb.http.orchestrator;
 
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.Headers;
-import top.turboweb.http.core.HttpResponseMessage;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.message.Headers;
+import top.turboweb.http.core.message.HttpResponseMessage;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.response.HttpResult;
 import top.turboweb.http.response.StreamResponseMessage;
 import top.turboweb.serializer.JacksonJsonSerializer;

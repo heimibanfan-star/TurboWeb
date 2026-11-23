@@ -2,11 +2,11 @@ package top.turboweb.client.declarative.result;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.ByteResponseMessage;
+import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.ContentType;
-import top.turboweb.http.core.HttpResponseMessage;
-import top.turboweb.http.core.Headers;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.HttpResponseMessage;
+import top.turboweb.http.core.message.Headers;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.serializer.JacksonJsonSerializer;
 
 import java.lang.reflect.Method;

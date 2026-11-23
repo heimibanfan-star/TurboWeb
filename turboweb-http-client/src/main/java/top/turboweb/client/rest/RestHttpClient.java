@@ -1,11 +1,11 @@
 package top.turboweb.client.rest;
 
 import top.turboweb.client.core.HttpClientEngine;
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.HttpRequestMethod;
-import top.turboweb.http.core.RequestLine;
-import top.turboweb.http.core.RequestTarget;
+import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMethod;
+import top.turboweb.http.core.message.RequestLine;
+import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.serializer.JsonSerializer;
 

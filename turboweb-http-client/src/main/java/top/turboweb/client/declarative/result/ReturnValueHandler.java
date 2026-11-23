@@ -1,6 +1,6 @@
 package top.turboweb.client.declarative.result;
 
-import top.turboweb.http.core.ByteResponseMessage;
+import top.turboweb.http.core.message.ByteResponseMessage;
 
 import java.lang.reflect.Method;
 

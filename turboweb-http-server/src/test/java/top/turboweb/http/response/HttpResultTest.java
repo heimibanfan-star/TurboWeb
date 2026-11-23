@@ -1,8 +1,8 @@
 package top.turboweb.http.response;
 
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.Headers;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.Headers;
+import top.turboweb.http.core.message.StatusLine;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;

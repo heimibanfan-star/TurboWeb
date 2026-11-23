@@ -1,7 +1,7 @@
 package top.turboweb.http.request;
 
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.RequestLine;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.RequestLine;
 
 import java.util.Objects;
 

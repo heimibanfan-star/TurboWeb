@@ -1,7 +1,7 @@
 package top.turboweb.http.router;
 
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.RequestTarget;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.exception.RouteHandlerException;
 import top.turboweb.http.exception.RouteHandlerException.ErrorCode;

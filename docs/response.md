@@ -103,7 +103,7 @@ public HttpResult detail() {
 | `HttpResult.create(status, data)` | 指定 |
 | `HttpResult.create(status, headers, data)` | 指定 |
 
-响应头是消息自有的 `Headers` 实体（`top.turboweb.http.core.Headers`），构造后可直接读写：
+响应头是消息自有的 `Headers` 实体（`top.turboweb.http.core.message.Headers`），构造后可直接读写：
 
 ```java
 HttpResult result = HttpResult.ok("hello");

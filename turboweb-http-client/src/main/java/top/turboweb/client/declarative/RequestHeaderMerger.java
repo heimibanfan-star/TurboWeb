@@ -1,6 +1,6 @@
 package top.turboweb.client.declarative;
 
-import top.turboweb.http.core.Headers;
+import top.turboweb.http.core.message.Headers;
 
 import java.util.Map;
 import java.util.Objects;

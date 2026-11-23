@@ -6,10 +6,10 @@ import top.turboweb.client.core.HttpClientEngine;
 import top.turboweb.client.core.StreamHandle;
 import top.turboweb.client.core.StreamHandler;
 import top.turboweb.client.declarative.encoder.JsonContentEncoder;
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.HttpAddress;
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.uri.HttpAddress;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.serializer.JacksonJsonSerializer;
 
 import java.nio.charset.StandardCharsets;

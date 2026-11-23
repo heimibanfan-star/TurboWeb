@@ -14,10 +14,10 @@ import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.HttpClientResponse;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.resources.LoopResources;
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.Headers;
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.message.Headers;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.StatusLine;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;

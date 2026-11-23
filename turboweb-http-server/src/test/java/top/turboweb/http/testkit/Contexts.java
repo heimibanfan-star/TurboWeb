@@ -2,7 +2,7 @@ package top.turboweb.http.testkit;
 
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
-import top.turboweb.http.core.HttpRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.orchestrator.RequestOrchestrator;

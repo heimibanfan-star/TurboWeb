@@ -5,8 +5,9 @@ import io.netty.handler.codec.http.multipart.DefaultHttpDataFactory;
 import io.netty.handler.codec.http.multipart.HttpPostRequestDecoder;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.core.MultipartFile;
-import top.turboweb.http.core.RequestLine;
-import top.turboweb.http.core.RequestTarget;
+import top.turboweb.http.core.message.HttpRequestMethod;
+import top.turboweb.http.core.message.RequestLine;
+import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.http.testkit.Requests;
 
 import java.nio.charset.StandardCharsets;
@@ -34,7 +35,7 @@ class FormRequestMessageTest {
 
     @Test
     void nullContentIsRejected() {
-        RequestLine line = new RequestLine(top.turboweb.http.core.HttpRequestMethod.POST,
+        RequestLine line = new RequestLine(HttpRequestMethod.POST,
                 new RequestTarget("/x"));
         NullPointerException ex = assertThrows(NullPointerException.class,
                 () -> new FormRequestMessage(line, null));
@@ -93,7 +94,7 @@ class FormRequestMessageTest {
 
     @Test
     void messageCarriesInjectedLineAndTypedContent() {
-        RequestLine line = new RequestLine(top.turboweb.http.core.HttpRequestMethod.POST,
+        RequestLine line = new RequestLine(HttpRequestMethod.POST,
                 new RequestTarget("/x"));
         FormRequestMessage.FormData content = new FormRequestMessage.FormData(Map.of("a", List.of("1")));
         FormRequestMessage message = new FormRequestMessage(line, content);

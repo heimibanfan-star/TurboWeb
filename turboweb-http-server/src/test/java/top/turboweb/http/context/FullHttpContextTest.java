@@ -2,10 +2,10 @@ package top.turboweb.http.context;
 
 import io.netty.handler.codec.http.FullHttpRequest;
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.HttpRequestMethod;
-import top.turboweb.http.core.StatusLine;
-import top.turboweb.http.core.VoidRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMethod;
+import top.turboweb.http.core.message.StatusLine;
+import top.turboweb.http.core.message.VoidRequestMessage;
 import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.cookie.DefaultHttpCookies;
 import top.turboweb.http.orchestrator.parser.JsonContentParser;

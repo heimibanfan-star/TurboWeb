@@ -1,8 +1,8 @@
 package top.turboweb.http.response;
 
 import reactor.core.publisher.Sinks;
-import top.turboweb.http.core.HttpResponseMessage;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.HttpResponseMessage;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.SseBufferException;
 import top.turboweb.http.orchestrator.writer.MessageWriteHandler;
 import top.turboweb.http.orchestrator.writer.SseMessageWriteHandler;

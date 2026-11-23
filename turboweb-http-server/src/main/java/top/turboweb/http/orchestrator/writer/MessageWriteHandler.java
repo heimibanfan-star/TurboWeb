@@ -1,7 +1,7 @@
 package top.turboweb.http.orchestrator.writer;
 
 import top.turboweb.http.connection.HttpConnection;
-import top.turboweb.http.core.HttpResponseMessage;
+import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.server.runtime.ResourceProvider;
 
 /**

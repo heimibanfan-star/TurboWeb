@@ -1,8 +1,9 @@
 package top.turboweb.http.request;
 
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.RequestLine;
-import top.turboweb.http.core.RequestTarget;
+import top.turboweb.http.core.message.HttpRequestMethod;
+import top.turboweb.http.core.message.RequestLine;
+import top.turboweb.http.core.message.RequestTarget;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -25,7 +26,7 @@ class JsonRequestMessageTest {
 
     @Test
     void nullContentIsRejected() {
-        RequestLine line = new RequestLine(top.turboweb.http.core.HttpRequestMethod.POST,
+        RequestLine line = new RequestLine(HttpRequestMethod.POST,
                 new RequestTarget("/x"));
         NullPointerException ex = assertThrows(NullPointerException.class,
                 () -> new JsonRequestMessage(line, null));
@@ -34,7 +35,7 @@ class JsonRequestMessageTest {
 
     @Test
     void messageCarriesInjectedLineAndJsonString() {
-        RequestLine line = new RequestLine(top.turboweb.http.core.HttpRequestMethod.POST,
+        RequestLine line = new RequestLine(HttpRequestMethod.POST,
                 new RequestTarget("/x"));
         JsonRequestMessage message = new JsonRequestMessage(line, "{\"a\":1}");
         assertSame(line, message.requestLine(), "请求行按入参原样持有");
@@ -45,7 +46,7 @@ class JsonRequestMessageTest {
 
     @Test
     void emptyObjectStringIsHeldVerbatim() {
-        RequestLine line = new RequestLine(top.turboweb.http.core.HttpRequestMethod.POST,
+        RequestLine line = new RequestLine(HttpRequestMethod.POST,
                 new RequestTarget("/x"));
         JsonRequestMessage message = new JsonRequestMessage(line, "{}");
         assertEquals("{}", message.jsonString());

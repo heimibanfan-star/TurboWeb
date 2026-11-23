@@ -1,10 +1,10 @@
 package top.turboweb.http.orchestrator.writer;
 
 import top.turboweb.http.connection.HttpConnection;
-import top.turboweb.http.core.ByteResponseMessage;
+import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.ContentType;
-import top.turboweb.http.core.HttpResponseMessage;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.HttpResponseMessage;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.orchestrator.ExceptionMessageHelper;
 import top.turboweb.server.runtime.ResourceProvider;
 

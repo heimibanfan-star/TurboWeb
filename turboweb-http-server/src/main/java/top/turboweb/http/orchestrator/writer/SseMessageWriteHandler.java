@@ -5,7 +5,7 @@ import reactor.core.publisher.Mono;
 import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.connection.SequencedHttpConnection;
 import top.turboweb.http.core.ContentType;
-import top.turboweb.http.core.HttpResponseMessage;
+import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.http.response.SseEmitter;
 import top.turboweb.server.runtime.ChannelAttributeKeys;
 

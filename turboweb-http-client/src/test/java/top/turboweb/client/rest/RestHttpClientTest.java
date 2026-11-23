@@ -9,10 +9,10 @@ import top.turboweb.client.core.ReactiveClientConfig;
 import top.turboweb.client.core.ReactiveHttpClientEngine;
 import top.turboweb.client.core.StreamHandle;
 import top.turboweb.client.core.StreamHandler;
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.HttpRequestMessage;
-import top.turboweb.http.core.HttpRequestMethod;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMethod;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.serializer.JsonSerializer;
 
 import java.io.IOException;

@@ -1,7 +1,7 @@
 package top.turboweb.client.declarative;
 
 import top.turboweb.client.declarative.parameter.PathParams;
-import top.turboweb.http.core.RequestTarget;
+import top.turboweb.http.core.message.RequestTarget;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;

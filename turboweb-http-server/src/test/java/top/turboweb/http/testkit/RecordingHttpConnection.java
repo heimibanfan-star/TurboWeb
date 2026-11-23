@@ -1,7 +1,7 @@
 package top.turboweb.http.testkit;
 
 import top.turboweb.http.connection.HttpConnection;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.StatusLine;
 
 import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;

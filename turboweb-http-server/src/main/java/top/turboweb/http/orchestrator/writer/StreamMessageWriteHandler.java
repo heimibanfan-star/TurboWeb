@@ -4,7 +4,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.http.connection.HttpConnection;
-import top.turboweb.http.core.HttpResponseMessage;
+import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.http.response.StreamResponseMessage;
 import top.turboweb.http.server.ResourceNames;
 import top.turboweb.server.runtime.ResourceProvider;

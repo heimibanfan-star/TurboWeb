@@ -2,7 +2,7 @@ package top.turboweb.client.declarative;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.Headers;
+import top.turboweb.http.core.message.Headers;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;

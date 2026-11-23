@@ -5,7 +5,7 @@ import top.turboweb.http.cookie.HttpCookies;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.request.JsonRequestMessage;
 import top.turboweb.http.session.HttpSession;
-import top.turboweb.http.core.HttpRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMessage;
 
 import java.nio.charset.Charset;
 import java.util.Objects;

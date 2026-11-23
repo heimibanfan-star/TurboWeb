@@ -1,7 +1,7 @@
 package top.turboweb.client.core;
 
-import top.turboweb.http.core.ByteResponseMessage;
-import top.turboweb.http.core.HttpRequestMessage;
+import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.message.HttpRequestMessage;
 
 /**
  * http 客户端引擎的传输契约：字节进、字节出，只认传输是否完成，

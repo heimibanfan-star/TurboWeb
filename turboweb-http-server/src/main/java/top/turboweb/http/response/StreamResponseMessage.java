@@ -1,7 +1,7 @@
 package top.turboweb.http.response;
 
-import top.turboweb.http.core.HttpResponseMessage;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.HttpResponseMessage;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.orchestrator.writer.MessageWriteHandler;
 import top.turboweb.http.orchestrator.writer.StreamMessageWriteHandler;
 import top.turboweb.http.orchestrator.writer.WriteHandlerSubscribe;

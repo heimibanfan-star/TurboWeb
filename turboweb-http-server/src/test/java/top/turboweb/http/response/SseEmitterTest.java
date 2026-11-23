@@ -1,7 +1,7 @@
 package top.turboweb.http.response;
 
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.core.StatusLine;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.SseBufferException;
 
 import java.time.Duration;

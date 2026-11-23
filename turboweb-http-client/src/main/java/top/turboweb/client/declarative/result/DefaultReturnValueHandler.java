@@ -1,8 +1,8 @@
 package top.turboweb.client.declarative.result;
 
-import top.turboweb.http.core.ByteResponseMessage;
+import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.ContentType;
-import top.turboweb.http.core.HttpResponseMessage;
+import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.serializer.JsonSerializer;
 
 import java.lang.reflect.Method;
