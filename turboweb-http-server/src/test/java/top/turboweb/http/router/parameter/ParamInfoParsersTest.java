@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.core.message.Headers;
 import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.http.core.MultipartFile;
@@ -671,6 +672,7 @@ class ParamInfoParsersTest {
                 () -> b.bindParameter(stub.ctx(), NO_PARAMS, NOOP, NOOP_SERIALIZER));
         assertEquals("contentType is not application/x-www-form-urlencoded or multipart/form-data",
                 ex.getMessage());
+        assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
     }
 
     @Test
@@ -771,6 +773,7 @@ class ParamInfoParsersTest {
         RequestParseException ex = assertThrows(RequestParseException.class,
                 () -> b.bindParameter(stub.ctx(), NO_PARAMS, new RecordingValidator(), new RecordingSerializer()));
         assertEquals("contentType is not application/json", ex.getMessage());
+        assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
     }
 
     @Test
@@ -842,6 +845,7 @@ class ParamInfoParsersTest {
                 () -> b.bindParameter(stub.ctx(), NO_PARAMS, new RecordingValidator(), new RecordingSerializer()));
         assertEquals("contentType is not application/x-www-form-urlencoded or multipart/form-data",
                 ex.getMessage());
+        assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
     }
 
     @Test
@@ -1015,6 +1019,16 @@ class ParamInfoParsersTest {
     }
 
     @Test
+    void formParamValueNotConvertibleReturnsBadRequest() {
+        ParameterParser.Binder intBinder = new FormParameterParser().parse(parameter("formInt"));
+        Stub stub = new Stub().returning("content", formContentOf("n=abc"));
+        RequestParseException ex = assertThrows(RequestParseException.class,
+                () -> intBinder.bindParameter(stub.ctx(), NO_PARAMS, NOOP, NOOP_SERIALIZER));
+        assertEquals(StatusLine.BAD_REQUEST, ex.getStatus(),
+                "参数值无法按声明类型转换按客户端错误处理");
+    }
+
+    @Test
     void formParamBinderRejectsNonFormContent() {
         // 内容不是内置表单内容类时拒绑，异常文案沿用原表单取数通道口径
         Stub stub = new Stub().returning("content", new PlainContentFixture());
@@ -1024,6 +1038,7 @@ class ParamInfoParsersTest {
                 () -> b.bindParameter(stub.ctx(), NO_PARAMS, NOOP, NOOP_SERIALIZER));
         assertEquals("contentType is not application/x-www-form-urlencoded or multipart/form-data",
                 ex.getMessage());
+        assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
     }
 
     @Test

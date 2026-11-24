@@ -23,7 +23,7 @@ public class CookieParameterParser extends AbstractParameterParser {
         @Override
         public Object bindParameter(HttpContext ctx, RequestParameter requestParameter, BeanValidator beanValidator,
                                     JsonSerializer jsonSerializer) {
-            return simpleTypeHandler.handle(ctx.cookies().getCookie(name));
+            return ParameterHandleHelper.handle(simpleTypeHandler, ctx.cookies().getCookie(name));
         }
     }
 

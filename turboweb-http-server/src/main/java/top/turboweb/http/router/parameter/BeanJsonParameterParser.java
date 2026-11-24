@@ -1,6 +1,7 @@
 package top.turboweb.http.router.parameter;
 
 import top.turboweb.http.core.annotation.binder.BeanJson;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.JsonRequestMessage;
@@ -29,7 +30,7 @@ public class BeanJsonParameterParser extends AbstractParameterParser{
         public Object bindParameter(HttpContext ctx, RequestParameter requestParameter, BeanValidator beanValidator,
                                     JsonSerializer jsonSerializer) {
             if (!(ctx.message() instanceof JsonRequestMessage jsonMessage)) {
-                throw new RequestParseException("contentType is not application/json");
+                throw new RequestParseException("contentType is not application/json", StatusLine.UNSUPPORTED_MEDIA_TYPE);
             }
             Object bean = jsonSerializer.jsonToBean(jsonMessage.content(), type);
             if (validate) {

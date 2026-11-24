@@ -144,7 +144,7 @@ curl "http://localhost:8080/user/7/orders/A1001"
 
 数值类型按 `Integer.parseInt`、`Long.parseLong` 这类方法转换；三个时间类型按 ISO 格式调用 `parse`。声明成其他类型时 `@PathParam` 不会被识别，参数会绑成 `null`。
 
-匹配成功后，参数值按 `HttpConfig` 的缺省字符集做百分号解码。解码失败（例如转义不完整）返回 400。值本身无法转成声明类型（例如 `/:id` 传了 `abc` 却声明为 `Long`）会抛运行时异常，默认按 500 处理。
+匹配成功后，参数值按 `HttpConfig` 的缺省字符集做百分号解码。解码失败（例如转义不完整）返回 400。值本身无法转成声明类型（例如 `/:id` 传了 `abc` 却声明为 `Long`）会抛 `RequestParseException`，默认按 400 处理。
 
 ## 6. 匹配规则
 

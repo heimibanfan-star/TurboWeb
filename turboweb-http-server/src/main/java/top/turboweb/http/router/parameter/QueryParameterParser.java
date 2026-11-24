@@ -35,7 +35,7 @@ public class QueryParameterParser extends AbstractParameterParser {
         public Object bindParameter(HttpContext ctx, RequestParameter requestParameter, BeanValidator beanValidator,
                                     JsonSerializer jsonSerializer) {
             if (collectionType == 0) {
-                Object arg = simpleTypeHandler.handle(requestParameter.queryParam(name));
+                Object arg = ParameterHandleHelper.handle(simpleTypeHandler, requestParameter.queryParam(name));
                 // 规则判断
                 if (nonNull && arg == null) {
                     throw new RouteHandlerException("校验失败:" + List.of(name + " must not be null"),
@@ -51,9 +51,10 @@ public class QueryParameterParser extends AbstractParameterParser {
             }
             // 转化数据类型
             if (collectionType == 1) {
-                return values.stream().map(simpleTypeHandler::handle).toList();
+                return values.stream().map(v -> ParameterHandleHelper.handle(simpleTypeHandler, v)).toList();
             } else {
-                return values.stream().map(simpleTypeHandler::handle).collect(Collectors.toSet());
+                return values.stream().map(v -> ParameterHandleHelper.handle(simpleTypeHandler, v))
+                        .collect(Collectors.toSet());
             }
         }
     }

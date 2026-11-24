@@ -5,6 +5,7 @@ import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.multipart.HttpPostRequestDecoder;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.core.MultipartFile;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.testkit.Requests;
@@ -102,6 +103,7 @@ class FormContentParserTest {
             RequestParseException ex = assertThrows(RequestParseException.class,
                     () -> parser.parse(json, StandardCharsets.UTF_8));
             assertEquals("contentType is not application/x-www-form-urlencoded or multipart/form-data", ex.getMessage());
+            assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
             assertThrows(RequestParseException.class, () -> parser.parse(none, StandardCharsets.UTF_8));
         } finally {
             Requests.release(json);

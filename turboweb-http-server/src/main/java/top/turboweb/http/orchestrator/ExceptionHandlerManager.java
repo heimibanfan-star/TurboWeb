@@ -1,11 +1,11 @@
 package top.turboweb.http.orchestrator;
 
-import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.response.HttpResult;
 import top.turboweb.http.exception.ExceptionHandlerException;
-import top.turboweb.http.exception.RouteHandlerException;
+import top.turboweb.http.exception.HttpStatusException;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -32,7 +32,7 @@ import java.util.Set;
  * 异常发生时经 {@link #handle(Throwable)} 处理：自异常自身的类型起沿继承链逐级向上，
  * 优先命中绑定最近异常类型的处理器，返回值归一化为 {@link HttpResult}（已是 HttpResult 原样透传，
  * 否则包装为携带该值的 200 结果）；
- * 整条继承链均无匹配时，路由异常按错误码携带的 HTTP 状态码兜底——
+ * 整条继承链均无匹配时，携带状态行的异常按状态行兜底——
  * 客户端状态码（4xx）返回对应状态码、展示异常消息的 {@link HttpResult}，服务器状态码（5xx）走 500 兜底；
  * 其余异常与处理器自身执行失败时，
  * 返回 500 状态码、text/html 形式的 {@link HttpResult} 兜底响应，
@@ -131,19 +131,20 @@ public class ExceptionHandlerManager {
     }
 
     /**
-     * 构建未命中任何异常处理器时的兜底响应：路由异常按错误码携带的 HTTP 状态码分流，
+     * 构建未命中任何异常处理器时的兜底响应：携带状态行的异常按状态行分流，
      * 状态码低于 500（客户端错误）时生成 HTML 错误页面展示异常消息并按该状态码返回——
      * 消息携带请求方法、被请求 URI 或缺值参数名（均来自客户端输入），经 HTML 转义后嵌入页面，
-     * 其中的标记字符不会作为原始标签透传给浏览器；本情况不是服务器故障，不记录错误日志、不输出异常栈。
-     * 服务器状态码（500 及以上）的路由异常与其余全部异常走 500 异常栈兜底页并记录错误日志。
+     * 其中的标记字符不会作为原始标签透传给浏览器；本情况不是服务器故障，记录警告日志、不输出异常栈。
+     * 服务器状态码（500 及以上）的此类异常与其余全部异常走 500 异常栈兜底页并记录错误日志。
      *
      * @param throwable 触发兜底的原始异常
      * @return 对应状态码的 {@link HttpResult}，其数据为字符串错误页文本
      */
     private HttpResult fallbackHandleResult(Throwable throwable) {
-        if (throwable instanceof RouteHandlerException routeHandlerException) {
-            HttpResponseStatus status = routeHandlerException.getCode().getHttpStatus();
+        if (throwable instanceof HttpStatusException statusException) {
+            StatusLine status = statusException.getStatus();
             if (status.code() < 500) {
+                log.warn("Client error: {}", throwable.getMessage());
                 return HttpResult.create(status.code(), ExceptionMessageHelper.clientErrorMessage(throwable, status));
             }
         }

@@ -11,6 +11,7 @@ import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 import top.turboweb.http.core.ContentType;
 import top.turboweb.http.core.MultipartFile;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 
@@ -60,7 +61,8 @@ public class FormContentParser implements HttpContentParser {
         String mimeType = HttpRequestHelper.getContentType(request);
         boolean multipart = HttpHeaderValues.MULTIPART_FORM_DATA.contentEqualsIgnoreCase(mimeType);
         if (!multipart && !HttpHeaderValues.APPLICATION_X_WWW_FORM_URLENCODED.contentEqualsIgnoreCase(mimeType)) {
-            throw new RequestParseException("contentType is not application/x-www-form-urlencoded or multipart/form-data");
+            throw new RequestParseException("contentType is not application/x-www-form-urlencoded or multipart/form-data",
+                    StatusLine.UNSUPPORTED_MEDIA_TYPE);
         }
         // 判定一次的解码字符集同时传给数据工厂与解码器：工厂缺省为 UTF-8，
         // 若不显式传入，属性取值会把非 UTF-8 请求体按 UTF-8 解出乱码
@@ -90,7 +92,7 @@ public class FormContentParser implements HttpContentParser {
                         }
                     } catch (IOException e) {
                         log.error("Failed to parse form data", e);
-                        throw new RequestParseException("Failed to parse request body");
+                        throw new RequestParseException("Failed to parse request body", StatusLine.BAD_REQUEST);
                     }
                     params.computeIfAbsent(name, k -> new ArrayList<>(1)).add(value);
                 } else if (httpData instanceof FileUpload fileUpload) {

@@ -2,7 +2,9 @@ package top.turboweb.http.handler;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.response.HttpResult;
+import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.exception.RouteHandlerException;
 import top.turboweb.http.exception.RouteHandlerException.ErrorCode;
 import top.turboweb.http.orchestrator.ExceptionHandlerManager;
@@ -257,6 +259,36 @@ class ExceptionHandlerManagerTest {
                 "Exception type: top.turboweb.http.exception.RouteHandlerException",
                 "invoke-fail");
         assertNoStackTrace((String) result.data());
+    }
+
+    @Test
+    @DisplayName("请求解析异常携带 415 时无处理器命中兜底 415，不回显堆栈")
+    void requestParseErrorWithUnsupportedMediaTypeFallsBackTo415() {
+        ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of());
+
+        HttpResult result = manager.handle(new RequestParseException(
+                "contentType is not application/json", StatusLine.UNSUPPORTED_MEDIA_TYPE));
+
+        assertEquals(415, result.statusLine().code());
+        String body = (String) result.data();
+        assertTrue(body.contains("415 Unsupported Media Type"), body);
+        assertTrue(body.contains("contentType is not application/json"), body);
+        assertNoStackTrace(body);
+    }
+
+    @Test
+    @DisplayName("请求解析异常携带 400 时无处理器命中兜底 400，不回显堆栈")
+    void requestParseErrorWithBadRequestFallsBackTo400() {
+        ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of());
+
+        HttpResult result = manager.handle(new RequestParseException(
+                "The request body is not a valid json", StatusLine.BAD_REQUEST));
+
+        assertEquals(400, result.statusLine().code());
+        String body = (String) result.data();
+        assertTrue(body.contains("400 Bad Request"), body);
+        assertTrue(body.contains("The request body is not a valid json"), body);
+        assertNoStackTrace(body);
     }
 
     @Test

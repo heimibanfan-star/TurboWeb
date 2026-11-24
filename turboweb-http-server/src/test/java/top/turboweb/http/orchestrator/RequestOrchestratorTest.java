@@ -745,8 +745,8 @@ class RequestOrchestratorTest {
         orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
 
         assertNull(chain.captured(), "请求体解析失败发生在装配上下文时，链不进入");
-        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
-                "解析异常与链内异常同径交异常处理器，未注册时落 500 兜底页");
+        assertEquals(HttpResponseStatus.BAD_REQUEST, readHead(channel).getStatus(),
+                "解析异常按客户端输入错误落 400 兜底页");
         request.release();
         drainOutbound(channel);
     }

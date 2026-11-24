@@ -1,6 +1,5 @@
 package top.turboweb.http.orchestrator;
 
-import io.netty.handler.codec.http.HttpResponseStatus;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.core.message.StatusLine;
 
@@ -20,7 +19,7 @@ class ExceptionMessageHelperTest {
     @Test
     void clientErrorMessageRendersTitleAndEscapesAllHtmlEntities() {
         String html = ExceptionMessageHelper.clientErrorMessage(
-                new IllegalStateException("a&<>\"'b"), HttpResponseStatus.NOT_FOUND);
+                new IllegalStateException("a&<>\"'b"), StatusLine.NOT_FOUND);
 
         assertTrue(html.contains("<!DOCTYPE html>"), "客户端错误页必须是完整 HTML 文档");
         assertTrue(html.contains("<h1>404 Not Found</h1>"), "标题由状态码与理由短语构成");
@@ -32,7 +31,7 @@ class ExceptionMessageHelperTest {
     @Test
     void clientErrorMessageRendersTitlePerGivenStatus() {
         String html = ExceptionMessageHelper.clientErrorMessage(
-                new IllegalStateException("bad param"), HttpResponseStatus.BAD_REQUEST);
+                new IllegalStateException("bad param"), StatusLine.BAD_REQUEST);
 
         assertTrue(html.contains("<h1>400 Bad Request</h1>"), "标题随传入的状态码生成，不写死 404");
     }
@@ -40,7 +39,7 @@ class ExceptionMessageHelperTest {
     @Test
     void clientErrorMessageFallsBackToClassNameWhenMessageIsNull() {
         String html = ExceptionMessageHelper.clientErrorMessage(
-                new IllegalStateException(), HttpResponseStatus.NOT_FOUND);
+                new IllegalStateException(), StatusLine.NOT_FOUND);
 
         assertTrue(html.contains("<p class=\"error-message\">Exception message: java.lang.IllegalStateException</p>"),
                 "消息为 null 时以异常类名兜底展示");

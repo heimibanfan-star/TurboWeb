@@ -270,6 +270,7 @@ public final class CsvContentParser implements HttpContentParser {
 package demo;
 
 import top.turboweb.http.context.HttpContext;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.router.parameter.AbstractParameterParser;
 import top.turboweb.http.router.parameter.ParameterParser;
@@ -294,7 +295,7 @@ public class CsvBodyParameterParser extends AbstractParameterParser {
             (ctx, requestParameter, beanValidator, jsonSerializer) -> {
                 Object content = ctx.message().content();
                 if (!(content instanceof CsvContent csv)) {
-                    throw new RequestParseException("contentType is not text/csv");
+                    throw new RequestParseException("contentType is not text/csv", StatusLine.UNSUPPORTED_MEDIA_TYPE);
                 }
                 return csv;
             };
@@ -352,6 +353,7 @@ curl -X POST http://localhost:8080/order/import \
 package demo;
 
 import top.turboweb.http.context.HttpContext;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.router.parameter.AbstractParameterParser;
@@ -383,7 +385,8 @@ public class FormJsonParameterParser extends AbstractParameterParser {
             Object content = ctx.message().content();
             if (!(content instanceof FormRequestMessage.FormData form)) {
                 throw new RequestParseException(
-                        "contentType is not application/x-www-form-urlencoded or multipart/form-data");
+                        "contentType is not application/x-www-form-urlencoded or multipart/form-data",
+                        StatusLine.UNSUPPORTED_MEDIA_TYPE);
             }
             List<String> values = form.formParams().get(field);
             String json = values == null || values.isEmpty() ? null : values.getFirst();
@@ -425,7 +428,7 @@ curl -X POST http://localhost:8080/checkout \
 - 不认领的形参必须返回 `null`，不要抛异常。解析器按顺序都会被问到，抛异常会让无关的形参也失败。
 - 绑定器不要持有 `ctx`、`RequestParameter` 或内容对象的引用。请求处理结束后内容对象会被关闭，上传文件等资源随之失效。
 - 绑定结果为 `null` 时形参就是 `null`；原始类型形参随后拆箱失败，按 500 处理。需要必填时在绑定器里自行判断并抛异常。
-- 参数错误用 `RouteHandlerException` 的 `ParamDecodeError` 或 `MissingParamError`，对应 400；`RequestParseException` 与类型转换异常按 500 处理。要换状态码，注册异常处理器。
+- 参数错误用 `RouteHandlerException` 的 `ParamDecodeError` 或 `MissingParamError`，对应 400；`RequestParseException` 在构造时传入状态行，按 400 或 415 兜底。要换状态码，注册异常处理器。
 - 新标量类型不要试图改 `ParameterHandleHelper`，它是静态表，没有注册入口，在自定义绑定器里转换即可。
 - 内容解析器必须在 `parse` 内读完请求体，不能缓存 `FullHttpRequest`；持有资源的内容对象实现 `AutoCloseable`。
 - 参数解析器在应用构建前注册。构建完成后再改登记表会抛 `IllegalStateException`。

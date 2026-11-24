@@ -1,6 +1,7 @@
 package top.turboweb.http.router.parameter;
 
 import top.turboweb.http.core.annotation.binder.BeanForm;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
@@ -29,7 +30,8 @@ public class BeanFormParameterParser extends AbstractParameterParser{
                                     JsonSerializer jsonSerializer) {
             if (!(ctx.message() instanceof FormRequestMessage formMessage)) {
                 throw new RequestParseException(
-                        "contentType is not application/x-www-form-urlencoded or multipart/form-data");
+                        "contentType is not application/x-www-form-urlencoded or multipart/form-data",
+                        StatusLine.UNSUPPORTED_MEDIA_TYPE);
             }
             Object bean = ParameterHandleHelper.bindBeanMap(jsonSerializer, formMessage.content().formParams(), type);
             if (validate) {

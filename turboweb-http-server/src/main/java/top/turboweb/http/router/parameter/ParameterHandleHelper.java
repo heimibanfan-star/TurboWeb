@@ -1,10 +1,13 @@
 package top.turboweb.http.router.parameter;
 
+import top.turboweb.http.core.message.StatusLine;
+import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.serializer.JsonSerializer;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +46,23 @@ public class ParameterHandleHelper {
      */
     public static SimpleTypeHandler getSimpleTypeHandler(Class<?> clazz) {
         return SIMPLE_TYPE_HANDLERS.get(clazz);
+    }
+
+    /**
+     * 按转换器把字符串值转化为形参声明类型，值无法按目标类型解析时按客户端输入错误抛出请求解析异常。
+     *
+     * @param handler 转换器
+     * @param value   待转化的字符串值，可为 null
+     * @return 转化后的值
+     * @throws RequestParseException 当值无法按目标类型解析时抛出，状态行为 400
+     */
+    public static Object handle(SimpleTypeHandler handler, String value) {
+        try {
+            return handler.handle(value);
+        } catch (NumberFormatException | DateTimeParseException e) {
+            throw new RequestParseException("Failed to convert parameter value: " + value,
+                    StatusLine.BAD_REQUEST);
+        }
     }
 
     /**

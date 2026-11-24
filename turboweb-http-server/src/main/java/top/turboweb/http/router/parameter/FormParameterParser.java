@@ -2,6 +2,7 @@ package top.turboweb.http.router.parameter;
 
 import top.turboweb.http.core.MultipartFile;
 import top.turboweb.http.core.annotation.binder.FormParam;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
@@ -43,7 +44,8 @@ public class FormParameterParser extends AbstractParameterParser {
                                     JsonSerializer jsonSerializer) {
             if (!(ctx.message() instanceof FormRequestMessage formMessage)) {
                 throw new RequestParseException(
-                        "contentType is not application/x-www-form-urlencoded or multipart/form-data");
+                        "contentType is not application/x-www-form-urlencoded or multipart/form-data",
+                        StatusLine.UNSUPPORTED_MEDIA_TYPE);
             }
             if (simpleTypeHandler == null) {
                 // 文件归档只在多部分表单内容上存在，普通表单按空归档处理
@@ -64,7 +66,7 @@ public class FormParameterParser extends AbstractParameterParser {
             Map<String, List<String>> formParams = formMessage.content().formParams();
             List<String> values = formParams.get(name);
             String value = (values == null || values.isEmpty()) ? null : values.getFirst();
-            return simpleTypeHandler.handle(value);
+            return ParameterHandleHelper.handle(simpleTypeHandler, value);
         }
     }
 

@@ -3,8 +3,8 @@ package top.turboweb.http.router;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
-import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
+import top.turboweb.http.core.message.StatusLine;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.exception.RouteHandlerException;
 import top.turboweb.http.exception.RouteHandlerException.ErrorCode;
@@ -389,7 +389,7 @@ class RestRouterHandlerManagerTest {
         RouteHandlerException error = assertThrows(RouteHandlerException.class,
                 () -> manager.handle(ctx(HttpMethod.GET, "/q?name=%zz")), "畸形转义不再吞错当空参");
         assertEquals(ErrorCode.ParamDecodeError, error.getCode());
-        assertEquals(HttpResponseStatus.BAD_REQUEST, error.getCode().getHttpStatus());
+        assertEquals(StatusLine.BAD_REQUEST, error.getCode().getHttpStatus());
         assertInstanceOf(IllegalArgumentException.class, error.getCause(), "原始解码异常保留为 cause");
     }
 

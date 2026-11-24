@@ -1,6 +1,5 @@
 package top.turboweb.http.orchestrator;
 
-import io.netty.handler.codec.http.HttpResponseStatus;
 import top.turboweb.http.core.message.StatusLine;
 
 import java.io.PrintWriter;
@@ -168,17 +167,17 @@ public class ExceptionMessageHelper {
     }
 
     /**
-     * 生成按给定 HTTP 状态码呈现的客户端错误页面文本：状态码标题由错误码携带的 HTTP 状态码构成，
+     * 生成按给定状态行呈现的客户端错误页面文本：状态码标题取自状态行编码与描述短语，
      * 首部信息展示异常消息，消息为 null 时回落异常类名。
-     * 该情况（路由未匹配、缺少必要参数等 4xx 错误码）不是服务器故障，页面不携带堆栈。
+     * 该情况（路由未匹配、缺少必要参数、请求内容无法解析等 4xx 状态）不是服务器故障，页面不携带堆栈。
      *
      * @param throwable 触发客户端错误的异常
-     * @param status    错误码携带的 HTTP 状态码，用于生成状态码标题
+     * @param status    异常携带的响应状态行，用于生成状态码标题
      * @return 完整的 HTML 页面文本
      */
-    public static String clientErrorMessage(Throwable throwable, HttpResponseStatus status) {
+    public static String clientErrorMessage(Throwable throwable, StatusLine status) {
         String message = throwable.getMessage() == null ? throwable.getClass().getName() : throwable.getMessage();
-        return errorPage(StatusLine.of(status.code()), "Exception message: " + message, null);
+        return errorPage(status, "Exception message: " + message, null);
     }
 
     /**

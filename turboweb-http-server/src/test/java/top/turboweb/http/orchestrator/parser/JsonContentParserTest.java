@@ -3,6 +3,7 @@ package top.turboweb.http.orchestrator.parser;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import org.junit.jupiter.api.Test;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.testkit.Requests;
 
@@ -78,6 +79,7 @@ class JsonContentParserTest {
             RequestParseException ex = assertThrows(RequestParseException.class,
                     () -> parser.parse(form, StandardCharsets.UTF_8));
             assertEquals("contentType is not application/json", ex.getMessage());
+            assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
         } finally {
             Requests.release(form);
         }
@@ -90,6 +92,7 @@ class JsonContentParserTest {
             RequestParseException ex = assertThrows(RequestParseException.class,
                     () -> parser.parse(req, StandardCharsets.UTF_8));
             assertEquals("contentType is not application/json", ex.getMessage());
+            assertEquals(StatusLine.UNSUPPORTED_MEDIA_TYPE, ex.getStatus());
         } finally {
             Requests.release(req);
         }
@@ -103,6 +106,7 @@ class JsonContentParserTest {
             RequestParseException ex = assertThrows(RequestParseException.class,
                     () -> parser.parse(plain, StandardCharsets.UTF_8));
             assertEquals("The request body is not a valid json", ex.getMessage());
+            assertEquals(StatusLine.BAD_REQUEST, ex.getStatus());
             assertThrows(RequestParseException.class, () -> parser.parse(array, StandardCharsets.UTF_8),
                     "数组体不在对象花括号口径内，同样拒绝");
         } finally {

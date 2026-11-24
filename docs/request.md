@@ -75,7 +75,7 @@ curl http://localhost:8080/order/1001
 # order 1001
 ```
 
-路径参数在路由命中时已经确定存在，不会有缺参的情况。值无法转换为声明类型时（例如 `Long` 形参收到 `abc`）抛运行时异常，默认按 500 处理。
+路径参数在路由命中时已经确定存在，不会有缺参的情况。值无法转换为声明类型时（例如 `Long` 形参收到 `abc`）抛 `RequestParseException`，默认按 400 处理。
 
 路径参数在路由装配期按 `HttpConfig` 的缺省字符集做百分号解码，百分号转义会被还原，加号 `+` 保持字面值。需要传递字面加号时无需转义。
 
@@ -173,7 +173,7 @@ curl -X POST http://localhost:8080/user/signup \
 
 规则：
 
-- 请求体必须是 `application/x-www-form-urlencoded` 或 `multipart/form-data`，否则抛 `RequestParseException`；
+- 请求体必须是 `application/x-www-form-urlencoded` 或 `multipart/form-data`，否则抛 `RequestParseException`，默认返回 415；
 - 同名字段出现多次时只取第一个；
 - `multipart/form-data` 中的普通文本字段与 urlencoded 字段同样处理；
 - 缺字段时按缺参处理，原始类型取 `0` 或 `false`。
@@ -305,9 +305,9 @@ curl -X POST http://localhost:8080/user/json \
 
 约束：
 
-- `Content-Type` 必须是 `application/json`，否则抛 `RequestParseException`；
+- `Content-Type` 必须是 `application/json`，否则抛 `RequestParseException`，默认返回 415；
 - 请求体为空时按 `{}` 处理，bean 全部保留初始值；
-- 请求体去掉首尾空白后必须由花括号包裹，数组、字符串等非对象体抛 `RequestParseException`；
+- 请求体去掉首尾空白后必须由花括号包裹，数组、字符串等非对象体抛 `RequestParseException`，默认返回 400；
 - 体内部结构不合法（例如 `{"age":}`）由序列化器报错，默认按 500 处理；
 - 未知字段按序列化器的配置跳过，不会因为多传字段而失败。
 
@@ -437,8 +437,8 @@ public String raw(HttpContext ctx) {
 | --- | --- |
 | 路径或查询参数百分号转义畸形 | 400，`ParamDecodeError` |
 | `@QueryParam(nonNull = true)` 缺值 | 400，`MissingParamError` |
-| 声明类型转换失败（如 `Long` 收到 `abc`） | 运行时异常，500 |
-| `@FormParam`/`@BeanForm`/`@BeanJson` 与请求体类型不符 | `RequestParseException`，500 |
+| 声明类型转换失败（如 `Long` 收到 `abc`） | `RequestParseException`，400 |
+| `@FormParam`/`@BeanForm`/`@BeanJson` 与请求体类型不符 | `RequestParseException`，415 |
 | 校验不通过 | `BeanValidationException`，500 |
 | 形参没有解析器认领 | 绑成 `null`；原始类型在调用时拆箱失败，500 |
 

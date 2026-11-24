@@ -24,7 +24,7 @@ public class PathParameterParser extends AbstractParameterParser {
         @Override
         public Object bindParameter(HttpContext ctx, RequestParameter requestParameter, BeanValidator beanValidator,
                                     JsonSerializer jsonSerializer) {
-            return simpleTypeHandler.handle(requestParameter.pathParam(name));
+            return ParameterHandleHelper.handle(simpleTypeHandler, requestParameter.pathParam(name));
         }
     }
 

@@ -3,6 +3,7 @@ package top.turboweb.http.orchestrator.parser;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import top.turboweb.http.core.ContentType;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 
 import java.nio.charset.Charset;
@@ -40,7 +41,7 @@ public class JsonContentParser implements HttpContentParser {
         Objects.requireNonNull(defaultCharset, "defaultCharset can not be null");
         String mimeType = HttpRequestHelper.getContentType(request);
         if (!HttpHeaderValues.APPLICATION_JSON.contentEqualsIgnoreCase(mimeType)) {
-            throw new RequestParseException("contentType is not application/json");
+            throw new RequestParseException("contentType is not application/json", StatusLine.UNSUPPORTED_MEDIA_TYPE);
         }
         String body = request.content().toString(HttpRequestHelper.getRequestCharset(request, defaultCharset));
         if (body.isBlank()) {
@@ -48,7 +49,7 @@ public class JsonContentParser implements HttpContentParser {
         }
         String trimmed = body.trim();
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
-            throw new RequestParseException("The request body is not a valid json");
+            throw new RequestParseException("The request body is not a valid json", StatusLine.BAD_REQUEST);
         }
         return trimmed;
     }
