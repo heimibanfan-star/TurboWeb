@@ -1,7 +1,7 @@
 package top.turboweb.client.core;
 
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.ByteResponseMessage;
-import top.turboweb.http.core.message.HttpRequestMessage;
 
 /**
  * http 客户端引擎的传输契约：字节进、字节出，只认传输是否完成，
@@ -9,7 +9,7 @@ import top.turboweb.http.core.message.HttpRequestMessage;
  * 请求体内容的编码（表单、JSON 等）亦归上层，引擎只接收现成的字节数组。
  *
  * <p>聚合请求与流式请求两入口共用一套传输逻辑，
- * {@link #request(HttpRequestMessage)} 由 {@link #stream(HttpRequestMessage, StreamHandler)}
+ * {@link #request(ByteRequestMessage)} 由 {@link #stream(ByteRequestMessage, StreamHandler)}
  * 聚合实现：阻塞等待头到达后构造消息、累积分块、终态返回。</p>
  *
  * <p>引擎持有传输期资源，随引擎生命周期：连接池与事件循环组由 {@link #close()} 释放，
@@ -24,7 +24,7 @@ public interface HttpClientEngine extends AutoCloseable {
      * @param request 请求消息，响应体内容以字节数组填充
      * @return 响应消息，响应体为全量聚合的字节数组
      */
-    ByteResponseMessage request(HttpRequestMessage<byte[]> request);
+    ByteResponseMessage request(ByteRequestMessage request);
 
     /**
      * 发起流式请求：响应头、响应体分块与终态经 {@link StreamHandler} 依次回调，
@@ -34,7 +34,7 @@ public interface HttpClientEngine extends AutoCloseable {
      * @param handler 流式响应回调
      * @return 取消句柄，可在任意回调内或任意线程取消本流
      */
-    StreamHandle stream(HttpRequestMessage<byte[]> request, StreamHandler handler);
+    StreamHandle stream(ByteRequestMessage request, StreamHandler handler);
 
     /**
      * 释放引擎持有的传输资源：连接池与事件循环组随引擎生命周期释放，

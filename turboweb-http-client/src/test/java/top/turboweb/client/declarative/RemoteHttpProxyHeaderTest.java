@@ -6,10 +6,10 @@ import top.turboweb.client.core.HttpClientEngine;
 import top.turboweb.client.core.StreamHandle;
 import top.turboweb.client.core.StreamHandler;
 import top.turboweb.client.declarative.encoder.JsonContentEncoder;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.ByteResponseMessage;
-import top.turboweb.http.core.uri.HttpAddress;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.StatusLine;
+import top.turboweb.http.core.uri.HttpAddress;
 import top.turboweb.serializer.JacksonJsonSerializer;
 
 import java.nio.charset.StandardCharsets;
@@ -30,16 +30,16 @@ class RemoteHttpProxyHeaderTest {
      */
     private static final class CapturingEngine implements HttpClientEngine {
 
-        HttpRequestMessage<byte[]> lastRequest;
+        ByteRequestMessage lastRequest;
 
         @Override
-        public ByteResponseMessage request(HttpRequestMessage<byte[]> request) {
+        public ByteResponseMessage request(ByteRequestMessage request) {
             this.lastRequest = request;
             return new ByteResponseMessage(StatusLine.OK, "ok".getBytes(StandardCharsets.UTF_8));
         }
 
         @Override
-        public StreamHandle stream(HttpRequestMessage<byte[]> request, StreamHandler handler) {
+        public StreamHandle stream(ByteRequestMessage request, StreamHandler handler) {
             throw new UnsupportedOperationException("捕获引擎不支持流式请求");
         }
 

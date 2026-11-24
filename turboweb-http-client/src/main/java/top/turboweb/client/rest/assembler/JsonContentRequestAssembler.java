@@ -2,8 +2,8 @@ package top.turboweb.client.rest.assembler;
 
 import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestLine;
 import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.serializer.JsonSerializer;
@@ -36,16 +36,15 @@ public class JsonContentRequestAssembler extends AbstractRequestAssembler {
      * @throws IllegalArgumentException 当选项声明了 Content-Type
      */
     @Override
-    protected HttpRequestMessage<?> doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                               AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+    protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
+                                            AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
         JsonRequestOptions json = (JsonRequestOptions) options;
         if (json.headers().get(CONTENT_TYPE) != null) {
             throw new IllegalArgumentException(
                     "options must not declare Content-Type, the json assembler sets it with the body");
         }
         byte[] body = jsonSerializer.beanToJson(json.body()).getBytes(json.charset());
-        HttpRequestMessage<byte[]> message =
-                new HttpRequestMessage<>(new RequestLine(method, requestTarget), body);
+        ByteRequestMessage message = new ByteRequestMessage(new RequestLine(method, requestTarget), body);
         message.headers().set(CONTENT_TYPE, JSON_CONTENT_TYPE_PREFIX + json.charset().name());
         return message;
     }

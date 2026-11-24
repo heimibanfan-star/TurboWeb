@@ -9,7 +9,7 @@ import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.FormRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
 import top.turboweb.client.rest.options.RequestOptions;
-import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.serializer.JacksonJsonSerializer;
@@ -29,7 +29,8 @@ import java.util.Objects;
  * 不带请求体，{@link FormRequestOptions} 承载表单字段，{@link JsonRequestOptions} 承载待序列化为
  * JSON 的请求体。发送侧按选项的运行时类精确择取对应的请求装配器（不沿父类链路回落，
  * 登记项须与选项的运行时类完全一致），由装配器将选项的查询参数与
- * 请求头并入请求消息，并按选项类型产出请求体与 Content-Type；表单与 JSON 请求体的编码规则、
+ * 请求头并入请求消息，并按选项类型产出请求体与 Content-Type；装配产物统一为
+ * {@link ByteRequestMessage}，由发送侧原样交由引擎发送。表单与 JSON 请求体的编码规则、
  * 选项查询参数与既有请求目标查询串的合并口径均由装配器定义。未登记装配器的选项类型拒绝装配。
  * 请求方式不按是否携带请求体裁剪，GET、DELETE 等方式同样允许携带，是否接受由服务端裁决。</p>
  *
@@ -42,8 +43,6 @@ import java.util.Objects;
  * 本类自身无可变状态，可多线程共用；传输资源随引擎生命周期，由引擎侧 {@code close()} 释放。</p>
  */
 public class RestHttpClient {
-
-    private static final byte[] EMPTY_BODY = new byte[0];
 
     private final HttpClientEngine engine;
     private final String baseUrl;
@@ -219,16 +218,14 @@ public class RestHttpClient {
     }
 
     /**
-     * 按选项运行时类型择取装配器，装配为请求消息后交由引擎发送：
-     * 装配器产出的消息内容为 {@code byte[]} 时原样转交，无请求体时以空字节数组转交，
-     * 消息头逐项复制到转交消息。
+     * 按选项运行时类型择取装配器，装配为字节请求消息后原样交由引擎发送。
      */
     private ClientResult send(HttpRequestMethod method, String url, AbstractRequestOptions<?> options) {
         Objects.requireNonNull(options, "options must not be null");
         RequestAssembler assembler = selectAssembler(options);
-        HttpRequestMessage<?> assembled =
+        ByteRequestMessage assembled =
                 assembler.assemble(new RequestTarget(url), method, options, jsonSerializer);
-        return new ClientResult(engine.request(asEngineRequest(assembled)), jsonSerializer);
+        return new ClientResult(engine.request(assembled), jsonSerializer);
     }
 
     /**
@@ -242,18 +239,6 @@ public class RestHttpClient {
                     "unsupported request options type: " + options.getClass().getName());
         }
         return assembler;
-    }
-
-    /**
-     * 将装配出的请求消息转换为引擎入参形态：请求体为字节数组时沿用原字节，
-     * 无请求体时以空字节数组承载，消息头逐项复制。
-     */
-    private static HttpRequestMessage<byte[]> asEngineRequest(HttpRequestMessage<?> assembled) {
-        byte[] body = assembled.content() instanceof byte[] bytes ? bytes : EMPTY_BODY;
-        HttpRequestMessage<byte[]> request = new HttpRequestMessage<>(assembled.requestLine(), body);
-        assembled.headers().asMap().forEach((name, values) ->
-                values.forEach(value -> request.headers().add(name, value)));
-        return request;
     }
 
     /**

@@ -5,8 +5,8 @@ import top.turboweb.client.rest.options.BinaryField;
 import top.turboweb.client.rest.options.Field;
 import top.turboweb.client.rest.options.FormRequestOptions;
 import top.turboweb.client.rest.options.TextField;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestLine;
 import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.serializer.JsonSerializer;
@@ -55,8 +55,8 @@ public class FormContentRequestAssembler extends AbstractRequestAssembler {
      * @throws IllegalArgumentException 当选项声明了 Content-Type，或存在无法承载的字段
      */
     @Override
-    protected HttpRequestMessage<?> doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                               AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+    protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
+                                            AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
         FormRequestOptions form = (FormRequestOptions) options;
         if (form.headers().get(CONTENT_TYPE) != null) {
             throw new IllegalArgumentException(
@@ -66,8 +66,7 @@ public class FormContentRequestAssembler extends AbstractRequestAssembler {
         boolean multipart = fields.stream().anyMatch(BinaryField.class::isInstance);
         String boundary = multipart ? nextBoundary() : null;
         byte[] body = multipart ? multipartBody(fields, boundary) : urlencodedBody(fields);
-        HttpRequestMessage<byte[]> message =
-                new HttpRequestMessage<>(new RequestLine(method, requestTarget), body);
+        ByteRequestMessage message = new ByteRequestMessage(new RequestLine(method, requestTarget), body);
         message.headers().set(CONTENT_TYPE, multipart ? MULTIPART_CONTENT_TYPE_PREFIX + boundary
                 : URL_FORM_CONTENT_TYPE);
         return message;

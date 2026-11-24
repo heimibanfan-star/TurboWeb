@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import top.turboweb.client.rest.options.FormRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
 import top.turboweb.client.rest.options.RequestOptions;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestTarget;
@@ -120,6 +121,7 @@ class JsonContentRequestAssemblerTest {
         body.put("name", "张三");
         body.put("age", 18);
         HttpRequestMessage<?> message = assemble(new JsonRequestOptions(body));
+        assertInstanceOf(ByteRequestMessage.class, message);
         assertEquals("application/json; charset=UTF-8", message.headers().get("Content-Type"));
         assertEquals("{\"name\":\"张三\",\"age\":18}", bodyText(message));
         assertEquals(HttpRequestMethod.POST, message.method());

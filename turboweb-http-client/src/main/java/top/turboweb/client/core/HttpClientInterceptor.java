@@ -1,6 +1,6 @@
 package top.turboweb.client.core;
 
-import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.ByteRequestMessage;
 
 /**
  * http 客户端拦截器：在请求消息上线前读取或改写这条消息。
@@ -18,6 +18,6 @@ public interface HttpClientInterceptor {
      *
      * @param request 待发出的请求消息，不能为空
      */
-    default void interceptRequest(HttpRequestMessage<byte[]> request) {
+    default void interceptRequest(ByteRequestMessage request) {
     }
 }

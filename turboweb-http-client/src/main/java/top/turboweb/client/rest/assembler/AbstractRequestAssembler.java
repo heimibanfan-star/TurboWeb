@@ -1,8 +1,8 @@
 package top.turboweb.client.rest.assembler;
 
 import top.turboweb.client.rest.options.AbstractRequestOptions;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.http.core.uri.URIBuilder;
 import top.turboweb.serializer.JsonSerializer;
@@ -32,14 +32,14 @@ public abstract class AbstractRequestAssembler implements RequestAssembler {
      * @param method         请求方式，不能为 {@code null}
      * @param options        所关注的请求选项，不能为 {@code null}
      * @param jsonSerializer JSON 序列化器，不能为 {@code null}
-     * @return 装配好的请求消息
+     * @return 装配好的字节请求消息
      * @throws NullPointerException     当任一参数为 {@code null} 时抛出
      * @throws IllegalArgumentException 当 {@code options} 与所关注选项类型不符，
      *                                  或选项带查询参数且目标原文无法按 URI 语法解析时抛出
      */
     @Override
-    public final HttpRequestMessage<?> assemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                                AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+    public final ByteRequestMessage assemble(RequestTarget requestTarget, HttpRequestMethod method,
+                                             AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
         Objects.requireNonNull(requestTarget, "requestTarget must not be null");
         Objects.requireNonNull(method, "method must not be null");
         Objects.requireNonNull(options, "options must not be null");
@@ -48,7 +48,7 @@ public abstract class AbstractRequestAssembler implements RequestAssembler {
             throw new IllegalArgumentException(
                     "options must be " + focusedOptionsClass().getName() + ": " + options.getClass().getName());
         }
-        HttpRequestMessage<?> message = doAssemble(
+        ByteRequestMessage message = doAssemble(
                 mergeQueryParams(requestTarget, options.queryParams()), method, options, jsonSerializer);
         for (Map.Entry<String, List<String>> entry : options.headers().asMap().entrySet()) {
             for (String value : entry.getValue()) {
@@ -68,10 +68,10 @@ public abstract class AbstractRequestAssembler implements RequestAssembler {
      * @param method         请求方式
      * @param options        与所关注选项类型一致的请求选项
      * @param jsonSerializer JSON 序列化器
-     * @return 装配好的请求消息
+     * @return 装配好的字节请求消息
      */
-    protected abstract HttpRequestMessage<?> doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                                        AbstractRequestOptions<?> options, JsonSerializer jsonSerializer);
+    protected abstract ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
+                                                    AbstractRequestOptions<?> options, JsonSerializer jsonSerializer);
 
     /**
      * 将选项查询参数并入请求目标，产出新的请求目标：经 {@link URIBuilder} 重建查询串，

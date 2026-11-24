@@ -5,23 +5,23 @@ import org.junit.jupiter.api.Test;
 import top.turboweb.client.rest.options.FormRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
 import top.turboweb.client.rest.options.RequestOptions;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestTarget;
-import top.turboweb.http.core.message.VoidRequestMessage;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.serializer.JsonSerializer;
 
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * 无请求体装配器用例：产出内容为空的请求消息，请求行承载入参的请求方式与请求目标；
+ * 无请求体装配器用例：产出内容为空字节数组的字节请求消息，请求行承载入参的请求方式与请求目标；
  * 无选项查询参数时目标原文原样保留，有参数时经 URIBuilder 重建查询串：同名参数以选项取值覆盖
  * 并追加于查询尾部，新增参数按选项添加顺序追加，参数名与取值按百分号转义渲染；选项请求头逐项并入消息；
  * 仅接受默认请求选项，其余选项类型拒绝；入参非空校验；所关注选项类型为默认请求选项。
@@ -33,12 +33,12 @@ class NoContentRequestAssemblerTest {
     private final JsonSerializer jsonSerializer = new JacksonJsonSerializer();
 
     @Test
-    @DisplayName("产出无请求体的请求消息，请求行承载入参")
-    void assemblesVoidMessageWithRequestLine() {
+    @DisplayName("产出空字节的字节请求消息，请求行承载入参")
+    void assemblesEmptyByteMessageWithRequestLine() {
         HttpRequestMessage<?> message = assembler.assemble(
                 new RequestTarget("/api/users"), HttpRequestMethod.GET, new RequestOptions(), jsonSerializer);
-        assertInstanceOf(VoidRequestMessage.class, message);
-        assertNull(message.content());
+        ByteRequestMessage byteMessage = assertInstanceOf(ByteRequestMessage.class, message);
+        assertArrayEquals(new byte[0], byteMessage.content());
         assertEquals(HttpRequestMethod.GET, message.method());
         assertEquals(HttpRequestMethod.GET, message.requestLine().method());
     }

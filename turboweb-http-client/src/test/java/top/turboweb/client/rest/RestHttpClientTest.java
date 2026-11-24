@@ -15,8 +15,8 @@ import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.FormRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
 import top.turboweb.client.rest.options.RequestOptions;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.ByteResponseMessage;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestLine;
 import top.turboweb.http.core.message.RequestTarget;
@@ -37,6 +37,7 @@ import java.util.concurrent.Executors;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -53,16 +54,16 @@ class RestHttpClientTest {
      */
     private static final class CapturingEngine implements HttpClientEngine {
 
-        HttpRequestMessage<byte[]> lastRequest;
+        ByteRequestMessage lastRequest;
 
         @Override
-        public ByteResponseMessage request(HttpRequestMessage<byte[]> request) {
+        public ByteResponseMessage request(ByteRequestMessage request) {
             this.lastRequest = request;
             return new ByteResponseMessage(StatusLine.OK, "fake-body".getBytes(StandardCharsets.UTF_8));
         }
 
         @Override
-        public StreamHandle stream(HttpRequestMessage<byte[]> request, StreamHandler handler) {
+        public StreamHandle stream(ByteRequestMessage request, StreamHandler handler) {
             throw new UnsupportedOperationException("捕获引擎不支持流式请求");
         }
 
@@ -101,9 +102,9 @@ class RestHttpClientTest {
         }
 
         @Override
-        protected HttpRequestMessage<?> doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                                   AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
-            return new HttpRequestMessage<>(new RequestLine(method, requestTarget),
+        protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
+                                                AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+            return new ByteRequestMessage(new RequestLine(method, requestTarget),
                     body.getBytes(StandardCharsets.UTF_8));
         }
 
@@ -291,6 +292,23 @@ class RestHttpClientTest {
         assertEquals(HttpRequestMethod.PATCH, engine.lastRequest.method());
         client.patch(url, new RequestOptions());
         assertEquals(HttpRequestMethod.PATCH, engine.lastRequest.method());
+    }
+
+    @Test
+    @DisplayName("发送侧对全部选项类型统一产出字节请求消息")
+    void sendsUniformByteRequestMessage() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = RestHttpClient.builder().engine(engine).build();
+
+        client.get("http://example.com/api");
+        assertNotNull(engine.lastRequest);
+        assertInstanceOf(ByteRequestMessage.class, engine.lastRequest);
+
+        client.post("http://example.com/api", new JsonRequestOptions(Map.of("name", "turbo")));
+        assertInstanceOf(ByteRequestMessage.class, engine.lastRequest);
+
+        client.post("http://example.com/api", new FormRequestOptions().text("a", "b"));
+        assertInstanceOf(ByteRequestMessage.class, engine.lastRequest);
     }
 
     @Test

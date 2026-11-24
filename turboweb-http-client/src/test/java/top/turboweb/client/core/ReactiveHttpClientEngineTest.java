@@ -15,7 +15,6 @@ import reactor.netty.transport.ProxyProvider;
 import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.Headers;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestLine;
 import top.turboweb.http.core.message.RequestTarget;
@@ -667,7 +666,7 @@ class ReactiveHttpClientEngineTest {
         void interceptorRewritesHeadersBeforeSend() {
             ReactiveHttpClientEngine engine = newEngineWithInterceptors(new HttpClientInterceptor() {
                 @Override
-                public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                public void interceptRequest(ByteRequestMessage request) {
                     request.headers().set("X-Custom", "intercepted");
                 }
             });
@@ -684,14 +683,14 @@ class ReactiveHttpClientEngineTest {
             ReactiveHttpClientEngine engine = newEngineWithInterceptors(
                     new HttpClientInterceptor() {
                         @Override
-                        public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                        public void interceptRequest(ByteRequestMessage request) {
                             trace.append("first:");
                             request.headers().set("X-Custom", "first");
                         }
                     },
                     new HttpClientInterceptor() {
                         @Override
-                        public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                        public void interceptRequest(ByteRequestMessage request) {
                             trace.append("second:").append(request.headers().get("X-Custom"));
                             request.headers().set("X-Custom", "second");
                         }
@@ -708,7 +707,7 @@ class ReactiveHttpClientEngineTest {
         void streamingRequestsAreInterceptedToo() throws Exception {
             ReactiveHttpClientEngine engine = newEngineWithInterceptors(new HttpClientInterceptor() {
                 @Override
-                public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                public void interceptRequest(ByteRequestMessage request) {
                     request.headers().set("X-Custom", "streamed");
                 }
             });
@@ -726,7 +725,7 @@ class ReactiveHttpClientEngineTest {
         void interceptorFailureAbortsBeforeSend() {
             ReactiveHttpClientEngine engine = newEngineWithInterceptors(new HttpClientInterceptor() {
                 @Override
-                public void interceptRequest(HttpRequestMessage<byte[]> request) {
+                public void interceptRequest(ByteRequestMessage request) {
                     throw new IllegalStateException("拦截拒绝");
                 }
             });

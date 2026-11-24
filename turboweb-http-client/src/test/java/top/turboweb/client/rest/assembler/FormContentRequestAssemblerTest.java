@@ -6,6 +6,7 @@ import top.turboweb.client.rest.options.Field;
 import top.turboweb.client.rest.options.FormRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
 import top.turboweb.client.rest.options.RequestOptions;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.RequestTarget;
@@ -77,6 +78,7 @@ class FormContentRequestAssemblerTest {
     void textFieldOnlyProducesUrlencodedMessage() {
         FormRequestOptions options = new FormRequestOptions().text("a", "1").text("b", "2");
         HttpRequestMessage<?> message = assemble(options);
+        assertInstanceOf(ByteRequestMessage.class, message);
         assertEquals("application/x-www-form-urlencoded; charset=UTF-8", message.headers().get("Content-Type"));
         assertEquals("a=1&b=2", bodyText(message));
         assertEquals(HttpRequestMethod.POST, message.method());

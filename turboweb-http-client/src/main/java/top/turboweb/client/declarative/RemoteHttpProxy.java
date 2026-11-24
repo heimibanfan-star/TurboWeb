@@ -420,7 +420,7 @@ public final class RemoteHttpProxy {
      */
     private ByteResponseMessage send(HttpAddress address, HttpRequestMethod method, RequestTarget target,
             QueryParams queryParams, Headers headers, EncodedContent encoded) {
-        HttpRequestMessage<byte[]> message = new HttpRequestMessage<>(
+        ByteRequestMessage message = new ByteRequestMessage(
                 new RequestLine(method, new RequestTarget(requestUrl(address, target, queryParams))),
                 encoded.body());
         Headers messageHeaders = message.headers();

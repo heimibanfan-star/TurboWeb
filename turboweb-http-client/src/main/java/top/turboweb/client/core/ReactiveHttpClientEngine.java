@@ -14,9 +14,9 @@ import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.HttpClientResponse;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.resources.LoopResources;
+import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.Headers;
-import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.StatusLine;
 
 import java.io.ByteArrayOutputStream;
@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 基于 reactor-netty 响应式客户端的引擎实现：建造期按 {@link ReactiveClientConfig}
  * 一次性装配共享的 {@link HttpClient}，聚合与流式两入口共用同一传输逻辑——
- * {@link #request(HttpRequestMessage)} 挂聚合回调经 {@link #stream} 发起，阻塞等待终态后构造消息。
+ * {@link #request(ByteRequestMessage)} 挂聚合回调经 {@link #stream} 发起，阻塞等待终态后构造消息。
  *
  * <p>引擎经 {@link #builder()} 建造：传输配置整份交由 {@link ReactiveClientConfig}，
  * 请求拦截器按注册顺序累积，构建期定型为不可修改列表。拦截在 {@link #stream} 上线前执行，
@@ -120,7 +120,7 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
     }
 
     @Override
-    public ByteResponseMessage request(HttpRequestMessage<byte[]> request) {
+    public ByteResponseMessage request(ByteRequestMessage request) {
         Aggregation aggregation = new Aggregation();
         stream(request, aggregation);
         aggregation.awaitTerminal();
@@ -140,7 +140,7 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
     }
 
     @Override
-    public StreamHandle stream(HttpRequestMessage<byte[]> request, StreamHandler handler) {
+    public StreamHandle stream(ByteRequestMessage request, StreamHandler handler) {
         Objects.requireNonNull(request, "request must not be null");
         Objects.requireNonNull(handler, "handler must not be null");
         ensureOpen();
@@ -155,7 +155,7 @@ public class ReactiveHttpClientEngine implements HttpClientEngine {
         }
 
         byte[] body = request.content();
-        boolean hasBody = body != null && body.length > 0;
+        boolean hasBody = body.length > 0;
         AtomicBoolean cancelled = new AtomicBoolean();
         AtomicBoolean terminal = new AtomicBoolean();
 
