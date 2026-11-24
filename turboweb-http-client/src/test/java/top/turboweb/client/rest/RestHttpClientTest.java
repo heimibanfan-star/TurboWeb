@@ -9,6 +9,10 @@ import top.turboweb.client.core.ReactiveClientConfig;
 import top.turboweb.client.core.ReactiveHttpClientEngine;
 import top.turboweb.client.core.StreamHandle;
 import top.turboweb.client.core.StreamHandler;
+import top.turboweb.client.rest.options.AbstractRequestOptions;
+import top.turboweb.client.rest.options.FormRequestOptions;
+import top.turboweb.client.rest.options.JsonRequestOptions;
+import top.turboweb.client.rest.options.RequestOptions;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
@@ -60,6 +64,22 @@ class RestHttpClientTest {
 
         @Override
         public void close() {
+        }
+    }
+
+    /**
+     * 无对应装配器的自定义请求选项：用于钉住择取失败时的拒绝语义。
+     */
+    private static final class UnregisteredOptions extends AbstractRequestOptions<UnregisteredOptions> {
+    }
+
+    /**
+     * 标准选项的子类：用于钉住择取沿父类链路回落到登记装配器。
+     */
+    private static final class CustomJsonOptions extends JsonRequestOptions {
+
+        CustomJsonOptions(Object body) {
+            super(body);
         }
     }
 
@@ -119,12 +139,12 @@ class RestHttpClientTest {
     }
 
     @Test
-    @DisplayName("通用入口装配请求方式与目标原文")
-    void requestBuildsMethodAndTarget() {
+    @DisplayName("通用三参入口按请求方式与选项装配请求")
+    void requestBuildsMethodAndTargetFromOptions() {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = new RestHttpClient(engine);
 
-        client.request("http://example.com/api", HttpRequestMethod.OPTIONS);
+        client.request("http://example.com/api", HttpRequestMethod.OPTIONS, new RequestOptions());
 
         assertNotNull(engine.lastRequest);
         assertEquals(HttpRequestMethod.OPTIONS, engine.lastRequest.method());
@@ -132,8 +152,22 @@ class RestHttpClientTest {
     }
 
     @Test
-    @DisplayName("null 请求体发空体且不带 Content-Type")
-    void nullDataSendsEmptyBodyWithoutContentType() {
+    @DisplayName("通用入口不带选项重载以默认选项发送空体")
+    void requestWithoutOptionsUsesDefaultOptions() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = new RestHttpClient(engine);
+
+        client.request("http://example.com/api", HttpRequestMethod.POST);
+
+        assertNotNull(engine.lastRequest);
+        assertEquals(HttpRequestMethod.POST, engine.lastRequest.method());
+        assertEquals(0, engine.lastRequest.content().length);
+        assertFalse(engine.lastRequest.headers().contains("Content-Type"));
+    }
+
+    @Test
+    @DisplayName("默认选项发空体且不带 Content-Type")
+    void defaultOptionsSendEmptyBodyWithoutContentType() {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = new RestHttpClient(engine);
 
@@ -145,30 +179,119 @@ class RestHttpClientTest {
     }
 
     @Test
-    @DisplayName("对象请求体 JSON 序列化并自动补 application/json")
-    void objectDataJsonSerializedWithContentType() {
+    @DisplayName("JSON 选项经序列化器转文本并按选项字符集写入 Content-Type")
+    void jsonOptionsSerializedWithCharsetContentType() {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = new RestHttpClient(engine);
 
-        client.post("http://example.com/api", Map.of("name", "turbo"));
+        client.post("http://example.com/api", new JsonRequestOptions(Map.of("name", "turbo")));
 
         assertNotNull(engine.lastRequest);
-        assertEquals("application/json", engine.lastRequest.headers().get("Content-Type"));
+        assertEquals("application/json; charset=UTF-8", engine.lastRequest.headers().get("Content-Type"));
         assertTrue(new String(engine.lastRequest.content(), StandardCharsets.UTF_8).contains("\"name\":\"turbo\""));
     }
 
     @Test
-    @DisplayName("字节数组请求体原文发送且不改写 Content-Type")
-    void byteArrayDataRawWithoutContentType() {
+    @DisplayName("JSON 选项自定义字符集时请求体与 Content-Type 同源联动")
+    void jsonOptionsCustomCharsetDrivesBodyAndContentType() {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = new RestHttpClient(engine);
-        byte[] raw = {1, 2, 3};
 
-        client.put("http://example.com/api", raw);
+        client.post("http://example.com/api",
+                new JsonRequestOptions(Map.of("name", "turbo")).charset(StandardCharsets.UTF_16));
 
         assertNotNull(engine.lastRequest);
-        assertArrayEquals(raw, engine.lastRequest.content());
-        assertFalse(engine.lastRequest.headers().contains("Content-Type"));
+        assertEquals("application/json; charset=UTF-16", engine.lastRequest.headers().get("Content-Type"));
+        assertTrue(new String(engine.lastRequest.content(), StandardCharsets.UTF_16).contains("\"name\":\"turbo\""));
+    }
+
+    @Test
+    @DisplayName("表单选项按 urlencoded 编码并随体写入 Content-Type")
+    void formOptionsEncodedAsUrlEncoded() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = new RestHttpClient(engine);
+
+        client.post("http://example.com/api", new FormRequestOptions().text("name", "turbo"));
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("application/x-www-form-urlencoded; charset=UTF-8",
+                engine.lastRequest.headers().get("Content-Type"));
+        assertEquals("name=turbo", new String(engine.lastRequest.content(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("选项查询参数与请求头并入请求消息")
+    void optionsQueryParamsAndHeadersMergedIntoRequest() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = new RestHttpClient(engine);
+
+        client.get("http://example.com/api",
+                new RequestOptions().queryParam("page", "2").header("X-A", "1"));
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("http://example.com/api?page=2", engine.lastRequest.requestLine().target().raw());
+        assertEquals("1", engine.lastRequest.headers().get("X-A"));
+        assertEquals(0, engine.lastRequest.content().length);
+    }
+
+    @Test
+    @DisplayName("五族方法重载各装配对应请求方式")
+    void methodOverloadsRouteToRightMethod() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = new RestHttpClient(engine);
+        String url = "http://example.com/api";
+
+        client.get(url);
+        assertEquals(HttpRequestMethod.GET, engine.lastRequest.method());
+        client.get(url, new RequestOptions());
+        assertEquals(HttpRequestMethod.GET, engine.lastRequest.method());
+        client.post(url);
+        assertEquals(HttpRequestMethod.POST, engine.lastRequest.method());
+        client.post(url, new JsonRequestOptions("body"));
+        assertEquals(HttpRequestMethod.POST, engine.lastRequest.method());
+        client.put(url);
+        assertEquals(HttpRequestMethod.PUT, engine.lastRequest.method());
+        client.put(url, new RequestOptions());
+        assertEquals(HttpRequestMethod.PUT, engine.lastRequest.method());
+        client.delete(url);
+        assertEquals(HttpRequestMethod.DELETE, engine.lastRequest.method());
+        client.delete(url, new FormRequestOptions().text("a", "b"));
+        assertEquals(HttpRequestMethod.DELETE, engine.lastRequest.method());
+        client.patch(url);
+        assertEquals(HttpRequestMethod.PATCH, engine.lastRequest.method());
+        client.patch(url, new RequestOptions());
+        assertEquals(HttpRequestMethod.PATCH, engine.lastRequest.method());
+    }
+
+    @Test
+    @DisplayName("标准选项的子类沿父类链路择取装配器")
+    void standardOptionsSubclassResolvesBySuperclass() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = new RestHttpClient(engine);
+
+        client.post("http://example.com/api", new CustomJsonOptions(Map.of("name", "turbo")));
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("application/json; charset=UTF-8", engine.lastRequest.headers().get("Content-Type"));
+        assertTrue(new String(engine.lastRequest.content(), StandardCharsets.UTF_8).contains("\"name\":\"turbo\""));
+    }
+
+    @Test
+    @DisplayName("无对应装配器的选项类型拒绝")
+    void unregisteredOptionsTypeRejected() {
+        RestHttpClient client = new RestHttpClient(new CapturingEngine());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> client.post("http://example.com/api", new UnregisteredOptions()));
+    }
+
+    @Test
+    @DisplayName("选项为 null 拒绝")
+    void nullOptionsRejected() {
+        RestHttpClient client = new RestHttpClient(new CapturingEngine());
+
+        assertThrows(NullPointerException.class,
+                () -> client.request("http://example.com/api", HttpRequestMethod.GET, null));
     }
 
     @Test
@@ -196,6 +319,19 @@ class RestHttpClientTest {
     }
 
     @Test
+    @DisplayName("baseUrl 拼接后选项查询参数仍并入目标")
+    void baseUrlJoinedThenOptionsParamsMerged() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = new RestHttpClient(engine, "http://example.com/api/");
+
+        client.get("/users", new RequestOptions().queryParam("page", "2"));
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("http://example.com/api/users?page=2",
+                engine.lastRequest.requestLine().target().raw());
+    }
+
+    @Test
     @DisplayName("无 baseUrl 时路径原样透传由引擎校验")
     void noBaseUrlPassesThrough() {
         CapturingEngine engine = new CapturingEngine();
@@ -217,35 +353,6 @@ class RestHttpClientTest {
 
         assertNotNull(engine.lastRequest);
         assertEquals("http://example.com/users", engine.lastRequest.requestLine().target().raw());
-    }
-
-    @Test
-    @DisplayName("五族方法重载各装配对应请求方式")
-    void methodOverloadsRouteToRightMethod() {
-        CapturingEngine engine = new CapturingEngine();
-        RestHttpClient client = new RestHttpClient(engine);
-        String url = "http://example.com/api";
-
-        client.get(url);
-        assertEquals(HttpRequestMethod.GET, engine.lastRequest.method());
-        client.get(url, "body");
-        assertEquals(HttpRequestMethod.GET, engine.lastRequest.method());
-        client.post(url);
-        assertEquals(HttpRequestMethod.POST, engine.lastRequest.method());
-        client.post(url, "body");
-        assertEquals(HttpRequestMethod.POST, engine.lastRequest.method());
-        client.put(url);
-        assertEquals(HttpRequestMethod.PUT, engine.lastRequest.method());
-        client.put(url, "body");
-        assertEquals(HttpRequestMethod.PUT, engine.lastRequest.method());
-        client.delete(url);
-        assertEquals(HttpRequestMethod.DELETE, engine.lastRequest.method());
-        client.delete(url, "body");
-        assertEquals(HttpRequestMethod.DELETE, engine.lastRequest.method());
-        client.patch(url);
-        assertEquals(HttpRequestMethod.PATCH, engine.lastRequest.method());
-        client.patch(url, "body");
-        assertEquals(HttpRequestMethod.PATCH, engine.lastRequest.method());
     }
 
     @Test
@@ -295,7 +402,7 @@ class RestHttpClientTest {
         };
         RestHttpClient client = new RestHttpClient(engine, null, serializer);
 
-        client.post("http://example.com/api", "payload");
+        client.post("http://example.com/api", new JsonRequestOptions("payload"));
 
         assertNotNull(engine.lastRequest);
         assertEquals("custom-payload", new String(engine.lastRequest.content(), StandardCharsets.UTF_8));
@@ -325,10 +432,10 @@ class RestHttpClientTest {
         int port = server.getAddress().getPort();
         RestHttpClient client = new RestHttpClient(newEngine(), "http://127.0.0.1:" + port);
 
-        ClientResult result = client.post("/echo", Map.of("name", "turbo"));
+        ClientResult result = client.post("/echo", new JsonRequestOptions(Map.of("name", "turbo")));
 
         assertEquals("POST", seen.get("method"));
-        assertEquals("application/json", seen.get("content-type"));
+        assertEquals("application/json; charset=UTF-8", seen.get("content-type"));
         assertTrue(seen.get("body").contains("\"name\":\"turbo\""));
         assertEquals(StatusLine.OK.code(), result.response().statusLine().code());
         assertEquals("echo-ok", result.string());
