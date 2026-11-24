@@ -66,7 +66,7 @@ class ServerChannelInitializerTest {
     @DisplayName("构造参数为null立即抛NPE")
     void constructorRejectsNulls() {
         ServerRuntimeManager manager = new ServerRuntimeManager();
-        ConnectLimiterChannelHandler limiter = new ConnectLimiterChannelHandler(10, 1, 4);
+        ConnectLimiterChannelHandler limiter = new ConnectLimiterChannelHandler(10);
         ServerConfig config = plainHttp11Config();
 
         assertThrows(NullPointerException.class, () -> new ServerChannelInitializer(null, limiter, config));
@@ -81,7 +81,7 @@ class ServerChannelInitializerTest {
         ServerRuntimeManager manager = new ServerRuntimeManager();
         manager.addLast(new MarkerRuntime("marker", events));
         ServerChannelInitializer initializer =
-                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10, 1, 4), plainHttp11Config());
+                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), plainHttp11Config());
 
         EmbeddedChannel channel = new EmbeddedChannel(initializer);
         try {
@@ -116,7 +116,7 @@ class ServerChannelInitializerTest {
         manager.addLast(new MarkerRuntime("marker", events));
         ServerConfig config = ServerConfig.builder().maxContentLength(2048).idleCloseTime(30000).build();
         ServerChannelInitializer initializer =
-                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10, 1, 4), config);
+                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), config);
 
         EmbeddedChannel channel = new EmbeddedChannel(initializer);
         try {
@@ -139,7 +139,7 @@ class ServerChannelInitializerTest {
     void idleCloseHandlerAssembledByDefault() {
         ServerRuntimeManager manager = new ServerRuntimeManager();
         ServerChannelInitializer initializer =
-                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10, 1, 4), plainHttp11Config());
+                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), plainHttp11Config());
 
         EmbeddedChannel channel = new EmbeddedChannel(initializer);
         try {

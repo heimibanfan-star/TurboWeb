@@ -191,7 +191,6 @@ import top.turboweb.http.server.config.ServerConfig;
 ServerConfig serverConfig = ServerConfig.builder()
         .maxConnect(20_000)
         .ioThreadNum(2)
-        .cpuNum(8)
         .maxContentLength(1024 * 1024 * 20)
         .idleCloseTime(60_000)
         .build();
@@ -205,7 +204,6 @@ BootStrapWebServer server = new BootStrapWebServer(serverConfig);
 | --- | --- | --- | --- |
 | `maxConnect` | `10000` | 大于 `0` | 最大连接数 |
 | `ioThreadNum` | `1` | 大于 `0` | IO 事件线程数 |
-| `cpuNum` | 运行时可用处理器数 | 大于 `0` | 选择连接计数方式的参考值 |
 | `sslContext` | `null` | 无 | SSL 上下文，`null` 表示不启用 HTTPS |
 | `maxContentLength` | `10485760`（10 MB） | 不小于 `1024` | 聚合后的请求体上限，字节 |
 | `enableHttp2` | `false` | 无 | 是否启用 HTTP/2 |
@@ -214,9 +212,9 @@ BootStrapWebServer server = new BootStrapWebServer(serverConfig);
 
 ### 3.1 连接数上限
 
-`maxConnect` 限制同时存在的 TCP 连接数。连接建立时计数加一，超过上限的新连接直接被关闭；连接断开时计数归还。
+`maxConnect` 限制同时存在的 TCP 连接数。连接建立时占用一个名额，名额耗尽后的新连接直接被关闭，且不进入后续处理链；连接断开时归还名额。
 
-计数方式按 `ioThreadNum` 与 `cpuNum` 自动选择：单 IO 线程用无锁计数，IO 线程数不超过 CPU 核心数时用 CAS，否则用互斥锁。`cpuNum` 只参与这个选择，不影响线程数量；操作系统报告的核数与实际配额不一致时可以手动指定。
+名额以信号量许可计量，占用与归还严格成对：只有真正占到名额的连接断开时才归还，超限被拒的连接不占名额，其关闭不会释放名额。
 
 连接上限和调度限流是两回事：一个限制接入的连接，一个限制同时执行的请求。
 

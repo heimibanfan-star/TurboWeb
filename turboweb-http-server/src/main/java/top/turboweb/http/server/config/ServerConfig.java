@@ -6,9 +6,8 @@ import io.netty.handler.ssl.SslContext;
 import java.util.Objects;
 
 /**
- * 服务器配置类（不可变），承载与服务器相关的纯参数配置：连接限流参数（最大连接数、
- * io线程数、cpu核数）、ssl上下文与聚合器最大内容长度、空闲回收阈值、
- * http2开关与参数。
+ * 服务器配置类（不可变），承载与服务器相关的纯参数配置：连接限流参数（最大连接数）、
+ * io线程数、ssl上下文与聚合器最大内容长度、空闲回收阈值、http2开关与参数。
  * 配置有两条消费路径：{@link top.turboweb.http.server.BootStrapWebServer} 在启动时消费，
  * 按io线程数创建线程资源、按限流参数创建连接限流器，
  * 并完成http2需ssl等校验；启动时创建的
@@ -35,14 +34,9 @@ public final class ServerConfig {
     private final int maxConnect;
 
     /**
-     * io工作线程数（连接限流处理器选择计数器实现时使用）
+     * io工作线程数（创建worker事件循环组时使用）
      */
     private final int ioThreadNum;
-
-    /**
-     * cpu核数（连接限流处理器选择计数器实现时使用）
-     */
-    private final int cpuNum;
 
     /**
      * ssl上下文，为null表示不启用ssl（启用http2时必传）
@@ -74,7 +68,6 @@ public final class ServerConfig {
     private ServerConfig(Builder builder) {
         this.maxConnect = builder.maxConnect;
         this.ioThreadNum = builder.ioThreadNum;
-        this.cpuNum = builder.cpuNum;
         this.sslContext = builder.sslContext;
         this.maxContentLength = builder.maxContentLength;
         this.enableHttp2 = builder.enableHttp2;
@@ -95,10 +88,6 @@ public final class ServerConfig {
 
     public int getIoThreadNum() {
         return ioThreadNum;
-    }
-
-    public int getCpuNum() {
-        return cpuNum;
     }
 
     /**
@@ -127,7 +116,7 @@ public final class ServerConfig {
     /**
      * {@link ServerConfig} 的建造者，链式方法名与配置字段同名，非法参数立即抛出
      * {@link IllegalArgumentException}。各字段默认值：连接数10000、io线程数1、
-     * cpu核数取运行时可用处理器数、不启用ssl、聚合器10MB、
+     * 不启用ssl、聚合器10MB、
      * 不启用http2、http2参数为并发流256/初始窗口1MB/帧16KB/头列表8KB、空闲回收60秒。
      */
     public static final class Builder {
@@ -135,8 +124,6 @@ public final class ServerConfig {
         private int maxConnect = 10000;
 
         private int ioThreadNum = 1;
-
-        private int cpuNum = Runtime.getRuntime().availableProcessors();
 
         private SslContext sslContext = null;
 
@@ -174,17 +161,6 @@ public final class ServerConfig {
                 throw new IllegalArgumentException("ioThreadNum must be greater than 0");
             }
             this.ioThreadNum = ioThreadNum;
-            return this;
-        }
-
-        /**
-         * 设置cpu核数，必须大于0
-         */
-        public Builder cpuNum(int cpuNum) {
-            if (cpuNum <= 0) {
-                throw new IllegalArgumentException("cpuNum must be greater than 0");
-            }
-            this.cpuNum = cpuNum;
             return this;
         }
 

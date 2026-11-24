@@ -202,8 +202,7 @@ public final class BootStrapWebServer implements AutoCloseable {
         this.workerGroup = new MultiThreadIoEventLoopGroup(serverConfig.getIoThreadNum(), NioIoHandler.newFactory());
         this.serverChannel = new NioServerSocketChannel();
         // 连接限流器：服务器级单例（@Sharable），此处一次性创建，跨全部连接复用
-        ConnectLimiterChannelHandler connectLimiter = new ConnectLimiterChannelHandler(
-                serverConfig.getMaxConnect(), serverConfig.getIoThreadNum(), serverConfig.getCpuNum());
+        ConnectLimiterChannelHandler connectLimiter = new ConnectLimiterChannelHandler(serverConfig.getMaxConnect());
         // 装配bootstrap
         ServerBootstrap bootstrap = new ServerBootstrap();
         bootstrap.group(bossGroup, workerGroup)

@@ -22,12 +22,10 @@ class ServerConfigTest {
     @Test
     @DisplayName("默认值符合约定")
     void defaults() {
-        int cpu = Runtime.getRuntime().availableProcessors();
         ServerConfig config = ServerConfig.builder().build();
 
         assertEquals(10000, config.getMaxConnect());
         assertEquals(1, config.getIoThreadNum());
-        assertEquals(cpu, config.getCpuNum());
         assertNull(config.getSslContext(), "未配置ssl时上下文为null");
         assertEquals(1024 * 1024 * 10, config.getMaxContentLength());
         assertFalse(config.isEnableHttp2());
@@ -53,12 +51,6 @@ class ServerConfigTest {
     @DisplayName("ioThreadNum 必须大于0")
     void ioThreadNumMustBePositive() {
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().ioThreadNum(0));
-    }
-
-    @Test
-    @DisplayName("cpuNum 必须大于0")
-    void cpuNumMustBePositive() {
-        assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().cpuNum(0));
     }
 
     @Test
@@ -136,7 +128,6 @@ class ServerConfigTest {
         ServerConfig config = ServerConfig.builder()
                 .maxConnect(10)
                 .ioThreadNum(2)
-                .cpuNum(4)
                 .maxContentLength(2048)
                 .enableHttp2(true)
                 .http2Settings(settings)
@@ -144,7 +135,6 @@ class ServerConfigTest {
 
         assertEquals(10, config.getMaxConnect());
         assertEquals(2, config.getIoThreadNum());
-        assertEquals(4, config.getCpuNum());
         assertEquals(2048, config.getMaxContentLength());
         assertTrue(config.isEnableHttp2());
         assertSame(settings, config.getHttp2Settings());

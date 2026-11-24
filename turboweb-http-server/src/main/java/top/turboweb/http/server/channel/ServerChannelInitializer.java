@@ -50,7 +50,7 @@ import java.util.Objects;
  * 并发调用；三个字段均为final且只读，装配过程无共享可变状态。
  *
  * <pre>{@code
- * ConnectLimiterChannelHandler limiter = new ConnectLimiterChannelHandler(maxConnect, ioThreadNum, cpuNum);
+ * ConnectLimiterChannelHandler limiter = new ConnectLimiterChannelHandler(maxConnect);
  * bootstrap.childHandler(new ServerChannelInitializer(serverRuntimeManager, limiter, serverConfig));
  * }</pre>
  */
