@@ -1,6 +1,8 @@
 package top.turboweb.websocket;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
@@ -11,19 +13,25 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpVersion;
-import io.netty.util.CharsetUtil;
+import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketFrameAggregator;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
+import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
 import top.turboweb.server.runtime.ChannelAttributeKeys;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -35,7 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link WebSocketInitChannelHandler} 的建造校验、升级请求识别与协议装配：
- * 升级请求完成握手后追加协议处理器与分发处理器，其余请求原样向后转发。
+ * 升级请求完成握手后按“协议处理器、帧聚合处理器、分发处理器”的顺序追加处理器，
+ * 分片消息聚合为完整消息后才回调业务；其余请求原样向后转发。
  */
 class WebSocketInitChannelHandlerTest {
 
@@ -134,6 +143,117 @@ class WebSocketInitChannelHandlerTest {
         assertEquals("hello", business.payloads.get(0));
         assertSame(session, business.lastSession);
         assertEquals(0, frame.refCnt());
+
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void aggregatorIsInstalledBetweenProtocolHandlerAndDispatcher() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        int protocol = pipelineIndex(channel.pipeline(), WebSocketServerProtocolHandler.class);
+        int aggregator = pipelineIndex(channel.pipeline(), WebSocketFrameAggregator.class);
+        int dispatcher = pipelineIndex(channel.pipeline(), WebSocketChannelHandler.class);
+        assertTrue(protocol >= 0, "协议处理器必须已安装");
+        assertTrue(aggregator > protocol, "聚合器必须位于协议处理器之后，聚合器位置：" + aggregator);
+        assertTrue(dispatcher > aggregator, "分发器必须位于聚合器之后，分发器位置：" + dispatcher);
+
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void fragmentedTextMessageIsAggregatedIntoOneCallback() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        channel.writeInbound(new TextWebSocketFrame(false, 0, "你好"));
+        assertEquals(List.of("open"), business.events, "首片到达时不得提前回调");
+
+        channel.writeInbound(new ContinuationWebSocketFrame(false, 0, "，世"));
+        assertEquals(List.of("open"), business.events, "消息未收完时不得回调");
+
+        channel.writeInbound(new ContinuationWebSocketFrame(true, 0, "界"));
+
+        assertEquals(List.of("open", "text"), business.events, "分片消息只回调一次");
+        assertEquals("你好，世界", business.payloads.get(0), "回调内容必须是拼合后的完整消息");
+
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void fragmentedBinaryMessageIsAggregatedIntoOneCallback() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        channel.writeInbound(new BinaryWebSocketFrame(false, 0,
+                Unpooled.copiedBuffer(new byte[]{1, 2, 3})));
+        channel.writeInbound(new ContinuationWebSocketFrame(true, 0,
+                Unpooled.copiedBuffer(new byte[]{4, 5})));
+
+        assertEquals(List.of("open", "binary"), business.events);
+        assertArrayEquals(new byte[]{1, 2, 3, 4, 5}, (byte[]) business.payloads.get(0),
+                "二进制回调内容必须是拼合后的完整字节");
+
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void fragmentBoundarySplittingUtf8CharacterDecodesWholeCharacter() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        // “中”的 UTF-8 编码为三个字节，在第二、三字节之间切开
+        byte[] encoded = "中".getBytes(StandardCharsets.UTF_8);
+        channel.writeInbound(new TextWebSocketFrame(false, 0, Unpooled.copiedBuffer(encoded, 0, 2)));
+        channel.writeInbound(new ContinuationWebSocketFrame(true, 0, Unpooled.copiedBuffer(encoded, 2, 1)));
+
+        assertEquals("中", business.payloads.get(0), "跨片切开的字符必须整体解码，不得出现替换字符");
+
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void controlFrameBetweenFragmentsDoesNotBreakAggregation() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        channel.writeInbound(new TextWebSocketFrame(false, 0, "ab"));
+        channel.writeInbound(new PingWebSocketFrame(Unpooled.copiedBuffer(new byte[]{9})));
+        channel.writeInbound(new ContinuationWebSocketFrame(true, 0, "cd"));
+
+        assertEquals(1, business.events.stream().filter("text"::equals).count(), "分片消息只回调一次");
+        assertEquals("abcd", business.payloads.getLast(), "控制帧插在分片之间不得截断消息");
+
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void builderRejectsNonPositiveMaxMessageContentLength() {
+        assertThrows(IllegalArgumentException.class, () -> WebSocketInitChannelHandler.builder()
+                .maxMessageContentLength(0));
+        assertThrows(IllegalArgumentException.class, () -> WebSocketInitChannelHandler.builder()
+                .maxMessageContentLength(-1));
+    }
+
+    @Test
+    void oversizedFragmentedMessageClosesChannelWithoutDispatch() {
+        WebSocketInitChannelHandler handler = WebSocketInitChannelHandler.builder()
+                .websocketPath("/ws/.*")
+                .webSocketHandler(business)
+                .microTaskExecutor(executor)
+                .maxMessageContentLength(8)
+                .build();
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), handler);
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        channel.writeInbound(new TextWebSocketFrame(false, 0, "1234"));
+        channel.writeInbound(new ContinuationWebSocketFrame(true, 0, "56789"));
+        channel.runPendingTasks();
+
+        assertFalse(channel.isOpen(), "单条消息超过上限必须关闭连接");
+        assertEquals(List.of("open", "close"), business.events, "超限消息不得回调业务，关闭连接触发关闭回调");
 
         channel.finishAndReleaseAll();
     }
@@ -264,5 +384,19 @@ class WebSocketInitChannelHandlerTest {
 
     private static long handlerCount(ChannelPipeline pipeline, Class<?> type) {
         return pipeline.toMap().values().stream().filter(type::isInstance).count();
+    }
+
+    /**
+     * 按 pipeline 顺序定位首个属于给定类型的处理器位置，未找到返回 -1。
+     */
+    private static int pipelineIndex(ChannelPipeline pipeline, Class<?> type) {
+        List<String> names = pipeline.names();
+        for (int i = 0; i < names.size(); i++) {
+            ChannelHandler handler = pipeline.get(names.get(i));
+            if (type.isInstance(handler)) {
+                return i;
+            }
+        }
+        return -1;
     }
 }

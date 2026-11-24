@@ -131,6 +131,10 @@ public class WebSocketServerRuntime implements ServerRuntime {
          * 工作窃取执行器的线程数，0表示取默认并行度
          */
         private int forkJoinThreadNum = 0;
+        /**
+         * 单条入站消息在聚合后允许的最大字节数，默认10MB
+         */
+        private int maxMessageContentLength = WebSocketInitChannelHandler.DEFAULT_MAX_MESSAGE_CONTENT_LENGTH;
 
         /**
          * 设置websocket处理的路径表达式（uri按正则匹配），为空立即抛出 {@link IllegalArgumentException}
@@ -175,6 +179,18 @@ public class WebSocketServerRuntime implements ServerRuntime {
         }
 
         /**
+         * 设置单条入站消息在聚合后允许的最大字节数，超过该值的消息不作回调并关闭连接；
+         * 必须大于0，否则立即抛出 {@link IllegalArgumentException}
+         */
+        public Builder maxMessageContentLength(int maxMessageContentLength) {
+            if (maxMessageContentLength <= 0) {
+                throw new IllegalArgumentException("maxMessageContentLength must be greater than 0");
+            }
+            this.maxMessageContentLength = maxMessageContentLength;
+            return this;
+        }
+
+        /**
          * 构建应用：校验路径表达式与业务处理器均已配置，按线程模型创建消息处理微任务执行器
          * （启用工作窃取时为本应用私有的隔离执行器，否则为非受限虚拟线程执行器），
          * 装配 {@link WebSocketInitChannelHandler} 单例后一并装配进应用实例；
@@ -204,6 +220,7 @@ public class WebSocketServerRuntime implements ServerRuntime {
                     .websocketPath(websocketPath)
                     .webSocketHandler(webSocketHandler)
                     .microTaskExecutor(microTaskExecutor)
+                    .maxMessageContentLength(maxMessageContentLength)
                     .build();
             log.info("Websocket runtime assembled, path pattern {}", websocketPath);
             return new WebSocketServerRuntime(webSocketInitHandler, microTaskExecutor);

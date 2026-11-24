@@ -1,5 +1,6 @@
 package top.turboweb.websocket;
 
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
@@ -8,6 +9,10 @@ import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketCloseStatus;
+import io.netty.handler.codec.http.websocketx.WebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketFrameAggregator;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
@@ -22,7 +27,7 @@ import java.util.Objects;
  * 接收入站的http请求，本handler完成websocket的协议升级：
  * <ul>
  *     <li>websocket升级协议请求（GET方法、Connection头包含upgrade且Upgrade为websocket）且uri匹配路径表达式：
- *     向pipeline追加 {@link WebSocketServerProtocolHandler} 与
+ *     向pipeline追加 {@link WebSocketServerProtocolHandler}、{@link WebSocketFrameAggregator} 与
  *     {@link WebSocketChannelHandler}，完成websocket的协议升级；</li>
  *     <li>其余请求（普通http误转发、其他升级协议、路径不匹配的websocket升级）：本handler不处理，
  *     retain后继续向后转发，由pipeline后续处理器决定。</li>
@@ -48,6 +53,11 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
     private static final String DEFAULT_MICRO_TASK_THREAD_NAME = "turboweb-websocket-handler";
 
     /**
+     * 单条入站消息在聚合后允许的最大字节数，默认10MB
+     */
+    static final int DEFAULT_MAX_MESSAGE_CONTENT_LENGTH = 10 * 1024 * 1024;
+
+    /**
      * websocket处理的路径表达式
      */
     private final String websocketPath;
@@ -57,10 +67,16 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
      */
     private final WebSocketChannelHandler webSocketDispatcherHandler;
 
+    /**
+     * 单条入站消息在聚合后允许的最大字节数
+     */
+    private final int maxMessageContentLength;
+
     private WebSocketInitChannelHandler(Builder builder) {
         this.websocketPath = builder.websocketPath;
         this.webSocketDispatcherHandler = new WebSocketChannelHandler(
                 builder.webSocketHandler, builder.microTaskExecutor);
+        this.maxMessageContentLength = builder.maxMessageContentLength;
     }
 
     /**
@@ -102,7 +118,11 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
 
     /**
      * 初始化websocket：改写pipeline。握手请求的uri与请求头无须在此暂存，
-     * 握手完成后由协议处理器发出 {@link WebSocketServerProtocolHandler.HandshakeComplete} 事件携带
+     * 握手完成后由协议处理器发出 {@link WebSocketServerProtocolHandler.HandshakeComplete} 事件携带。
+     * <p>
+     * 追加顺序为协议处理器、帧聚合处理器、分发处理器：入站分片帧先由聚合处理器拼合为完整消息，
+     * 分发处理器只接收完整消息帧。
+     * </p>
      *
      * @param ctx     管道上下文
      * @param request 握手请求
@@ -122,6 +142,14 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
                     super.userEventTriggered(ctx, evt);
                 }
             });
+            pipeline.addLast(new WebSocketFrameAggregator(maxMessageContentLength) {
+                @Override
+                protected void handleOversizedMessage(ChannelHandlerContext ctx, WebSocketFrame oversized) {
+                    // 单条消息超限后剩余分片无法可靠归类，回关闭帧并断开连接
+                    ctx.writeAndFlush(new CloseWebSocketFrame(WebSocketCloseStatus.MESSAGE_TOO_BIG))
+                            .addListener(ChannelFutureListener.CLOSE);
+                }
+            });
             pipeline.addLast(webSocketDispatcherHandler);
         }
     }
@@ -139,6 +167,11 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
          * 消息处理微任务执行器，null表示未配置（构建时缺省创建非受限虚拟线程微任务执行器）
          */
         private MicroTaskExecutor microTaskExecutor = null;
+
+        /**
+         * 单条入站消息在聚合后允许的最大字节数
+         */
+        private int maxMessageContentLength = DEFAULT_MAX_MESSAGE_CONTENT_LENGTH;
 
         private Builder() {
         }
@@ -173,6 +206,18 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
          */
         public Builder microTaskExecutor(MicroTaskExecutor microTaskExecutor) {
             this.microTaskExecutor = Objects.requireNonNull(microTaskExecutor, "microTaskExecutor must not be null");
+            return this;
+        }
+
+        /**
+         * 设置单条入站消息在聚合后允许的最大字节数，超过该值的消息不作回调并关闭连接；
+         * 必须大于0，否则立即抛出 {@link IllegalArgumentException}
+         */
+        public Builder maxMessageContentLength(int maxMessageContentLength) {
+            if (maxMessageContentLength <= 0) {
+                throw new IllegalArgumentException("maxMessageContentLength must be greater than 0");
+            }
+            this.maxMessageContentLength = maxMessageContentLength;
             return this;
         }
 

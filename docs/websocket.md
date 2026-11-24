@@ -87,8 +87,8 @@ public class EchoHandler extends WebSocketHandler {
 | 回调 | 说明 |
 | --- | --- |
 | `onOpen(WebSocketSession)` | 握手完成、会话创建后调用，早于该连接的任何消息 |
-| `onText(session, String)` | 收到文本帧，参数是解码后的字符串 |
-| `onBinary(session, byte[])` | 收到二进制帧，参数是帧内容的拷贝 |
+| `onText(session, String)` | 收到文本消息，参数是完整消息解码后的字符串 |
+| `onBinary(session, byte[])` | 收到二进制消息，参数是完整消息内容的拷贝 |
 | `onPing(session, byte[])` | 收到 Ping 帧，默认回送一个空载荷 Pong |
 | `onPong(session, byte[])` | 收到 Pong 帧，默认不做处理 |
 | `onClose(WebSocketSession)` | 连接断开时调用；握手未完成就断开时参数可能为 `null` |
@@ -100,6 +100,8 @@ public class EchoHandler extends WebSocketHandler {
 ## 3. 装配与启动
 
 WebSocket 应用由 `WebSocketServerRuntime.Builder` 装配：`path(...)` 声明升级请求的路径表达式，`handler(...)` 指定业务处理器，两者都必填。
+
+客户端分片发送的消息由框架在回调前拼合为完整消息，`onText` / `onBinary` 每次收到的是整条消息而不是其中一片。`maxMessageContentLength(int)` 设定单条消息的字节上限，默认 10 MB；累计超过上限时服务端回关闭帧（状态码 1009）并断开连接，该消息不回调业务。
 
 ```java
 package demo;

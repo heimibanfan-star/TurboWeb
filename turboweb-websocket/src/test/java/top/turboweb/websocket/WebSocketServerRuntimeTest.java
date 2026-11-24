@@ -50,6 +50,34 @@ class WebSocketServerRuntimeTest {
     }
 
     @Test
+    void maxMessageContentLengthRejectsNonPositive() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new WebSocketServerRuntime.Builder().maxMessageContentLength(0));
+        assertThrows(IllegalArgumentException.class,
+                () -> new WebSocketServerRuntime.Builder().maxMessageContentLength(-1));
+    }
+
+    @Test
+    void maxMessageContentLengthIsThreadedIntoInitHandler() throws Exception {
+        WebSocketServerRuntime defaultRuntime = new WebSocketServerRuntime.Builder()
+                .path("/ws/.*")
+                .handler(HANDLER)
+                .build();
+        assertEquals(10 * 1024 * 1024, initHandlerMaxMessageContentLength(defaultRuntime),
+                "未配置时取默认10MB消息上限");
+        defaultRuntime.close();
+
+        WebSocketServerRuntime customRuntime = new WebSocketServerRuntime.Builder()
+                .path("/ws/.*")
+                .handler(HANDLER)
+                .maxMessageContentLength(4096)
+                .build();
+        assertEquals(4096, initHandlerMaxMessageContentLength(customRuntime),
+                "配置的消息上限必须装配进初始化处理器");
+        customRuntime.close();
+    }
+
+    @Test
     void buildWithoutPathIsRejected() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> new WebSocketServerRuntime.Builder().handler(HANDLER).build());
@@ -184,6 +212,19 @@ class WebSocketServerRuntimeTest {
         Field executorField = WebSocketChannelHandler.class.getDeclaredField("microTaskExecutor");
         executorField.setAccessible(true);
         return (MicroTaskExecutor) executorField.get(dispatcher);
+    }
+
+    /**
+     * 反射取初始化处理器持有的单条消息字节上限：该装配结果只能这样观测。
+     */
+    private static int initHandlerMaxMessageContentLength(WebSocketServerRuntime runtime) throws Exception {
+        Field handlerField = WebSocketServerRuntime.class.getDeclaredField("webSocketInitHandler");
+        handlerField.setAccessible(true);
+        Object initHandler = handlerField.get(runtime);
+
+        Field lengthField = WebSocketInitChannelHandler.class.getDeclaredField("maxMessageContentLength");
+        lengthField.setAccessible(true);
+        return (int) lengthField.get(initHandler);
     }
 
     /**
