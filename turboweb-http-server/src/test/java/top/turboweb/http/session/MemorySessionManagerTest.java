@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -21,12 +22,13 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link MemorySessionManager} 的会话 CRUD、并发创建、GC 启动守卫与过期回收。
  *
- * <p>过期回收的“该不该回收”是确定量（注入 maxNotUseTime=-1 使会话必然过期）；
+ * <p>过期回收的“该不该回收”是确定量（把会话最后使用时间拨回过去，1000ms 的 maxNotUseTime 在首轮检查必然已超时）；
  * 只有“等调度器跑第一轮”依赖真实时钟——依赖调度器的用例均以有界轮询等待，不做
  * sleep 猜计数、不断言线程终止。
  */
@@ -113,21 +115,51 @@ class MemorySessionManagerTest {
     }
 
     @Test
+    @DisplayName("maxNotUseTime 小于 1000 被拒绝，且不消耗一次性启动标志")
+    void sessionGcRejectsMaxNotUseTimeBelowOneSecond() throws Exception {
+        MemorySessionManager manager = new MemorySessionManager();
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> manager.sessionGC(10L, 999L, 1L));
+        assertEquals("maxNotUseTime must be >= 1000", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> manager.sessionGC(10L, -1L, 1L));
+        assertFalse(readStartGc(manager), "非法参数不得消耗启动标志，修正后仍可正常启动 GC");
+        assertDoesNotThrow(() -> new MemorySessionManager().sessionGC(60_000L, 1000L, 1L));
+    }
+
+    @Test
     @DisplayName("回收：阈值到点后，已过期会话被移除")
-    void sessionGcRemovesExpiredSession() {
+    void sessionGcRemovesExpiredSession() throws Exception {
         // 代价说明：注入 checkTime=10ms 的极小检查间隔，用有界轮询等调度器首次触发。
-        // “该不该回收”是确定量——会话在构造函数里 expireAt 记时，注入 maxNotUseTime=-1 使其必然过期；
+        // “该不该回收”是确定量——把会话最后使用时间拨回 10 秒前，1000ms 的 maxNotUseTime 在首轮必然已超时；
         // 真实时钟只用于等调度器跑第一轮（通常 <50ms），不做 sleep 猜计数、不断言线程终止。
         MemorySessionManager manager = new MemorySessionManager();
         assertTrue(manager.createSessionMap("expired"));
         manager.setAttr("expired", "k", "v");
-        manager.sessionGC(10L, -1L, 1L);
+        ageSession(manager, "expired");
+        manager.sessionGC(10L, 1000L, 1L);
 
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (manager.exist("expired") && System.nanoTime() < deadline) {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
         assertFalse(manager.exist("expired"), "超过 maxNotUseTime 的会话应被 GC 移除");
+    }
+
+    @Test
+    @DisplayName("回收阈值到点后只移除过期会话，未超时的活跃会话保留")
+    void sessionGcRemovesExpiredAndKeepsActive() throws Exception {
+        MemorySessionManager manager = new MemorySessionManager();
+        assertTrue(manager.createSessionMap("expired"));
+        assertTrue(manager.createSessionMap("active"));
+        ageSession(manager, "expired", 120_000L);
+        manager.sessionGC(10L, 60_000L, 1L);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (manager.exist("expired") && System.nanoTime() < deadline) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
+        assertFalse(manager.exist("expired"), "超过 maxNotUseTime 的会话应被回收");
+        assertTrue(manager.exist("active"), "未超时的活跃会话不得被回收");
     }
 
     @Test
@@ -175,7 +207,8 @@ class MemorySessionManagerTest {
     void sessionGcReacquiresWriteLockEachCycle() throws Exception {
         MemorySessionManager manager = new MemorySessionManager();
         assertTrue(manager.createSessionMap("first"));
-        manager.sessionGC(10L, -1L, 1L);
+        ageSession(manager, "first");
+        manager.sessionGC(10L, 1000L, 1L);
 
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (manager.exist("first") && System.nanoTime() < deadline) {
@@ -184,6 +217,7 @@ class MemorySessionManagerTest {
         assertFalse(manager.exist("first"), "首轮回收应移除过期会话");
 
         assertTrue(manager.createSessionMap("second"));
+        ageSession(manager, "second");
         deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (manager.exist("second") && System.nanoTime() < deadline) {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
@@ -208,13 +242,14 @@ class MemorySessionManagerTest {
 
     @Test
     @DisplayName("安全作用域内 GC 移不掉过期会话，作用域退出后恢复回收")
-    void sessionGcWaitsForSafeScopeExit() {
+    void sessionGcWaitsForSafeScopeExit() throws Exception {
         MemorySessionManager manager = new MemorySessionManager();
         assertTrue(manager.createSessionMap("expired"));
         manager.setAttr("expired", "k", "v");
+        ageSession(manager, "expired");
 
         manager.sessionSafeScope(scope -> {
-            manager.sessionGC(10L, -1L, 1L);
+            manager.sessionGC(10L, 1000L, 1L);
             // 放行调度器多轮触发：GC 的写锁申请被作用域读锁阻塞，回收进不了临界区
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(300));
             assertTrue(manager.exist("expired"), "作用域持有期间 GC 拿不到写锁，会话不应被移除");
@@ -226,6 +261,27 @@ class MemorySessionManagerTest {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
         }
         assertFalse(manager.exist("expired"), "作用域退出后 GC 获得写锁，回收照常执行");
+    }
+
+    /** 只读反射取出容器中的会话存储对象，供把 lastUseTime 拨到过去制造确定态（不 sleep 等时钟）。 */
+    @SuppressWarnings("unchecked")
+    private static MemorySessionMap sessionMapOf(MemorySessionManager manager, String sessionId) throws Exception {
+        Field field = MemorySessionManager.class.getDeclaredField("sessionContainer");
+        field.setAccessible(true);
+        return ((Map<String, MemorySessionMap>) field.get(manager)).get(sessionId);
+    }
+
+    /** 反射把指定会话的最后使用时间拨回 10 秒前，使其在正数 maxNotUseTime 下确定超时。 */
+    private static void ageSession(MemorySessionManager manager, String sessionId) throws Exception {
+        ageSession(manager, sessionId, 10_000L);
+    }
+
+    /** 反射把指定会话的最后使用时间拨回指定毫秒前。 */
+    private static void ageSession(MemorySessionManager manager, String sessionId, long millisAgo) throws Exception {
+        MemorySessionMap map = sessionMapOf(manager, sessionId);
+        Field field = MemorySessionMap.class.getDeclaredField("lastUseTime");
+        field.setAccessible(true);
+        field.setLong(map, System.currentTimeMillis() - millisAgo);
     }
 
     /** 只读反射：isStartGC 是 private final AtomicBoolean，无公共 getter，只能读标志位本身。 */

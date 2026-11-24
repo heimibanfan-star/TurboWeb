@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link MemorySessionMap} 的属性级过期、会话级过期与并发可见性。
  *
  * <p>过期判定不靠 sleep 推进时钟：属性过期用负 timeout 构造“过期时间戳落在过去”，
- * 会话级过期用注入极端 maxNotUseTime（-1 / Long.MAX_VALUE）把判定变成确定量。
+ * 会话级过期用 Long.MAX_VALUE 钉住“不过期”，负的 maxNotUseTime 按无空闲上限处理。
  */
 class MemorySessionMapTest {
 
@@ -76,11 +76,11 @@ class MemorySessionMapTest {
     }
 
     @Test
-    @DisplayName("会话级过期判定：maxNotUseTime 注入 -1 必过期、Long.MAX_VALUE 必不过期")
+    @DisplayName("会话级过期判定：maxNotUseTime 为负按无上限处理，Long.MAX_VALUE 亦不过期")
     void sessionTimeoutDecisionIsDeterministicWithExtremeThresholds() {
         MemorySessionMap map = new MemorySessionMap();
-        // 构造刚发生，lastUseTime ≈ now，差值 >= 0。注入极端阈值把“有没有过期”变成确定量，不 sleep。
-        assertTrue(map.isTimeout(-1L), "差值(>=0) > -1 恒成立");
+        // 负值在配置层即被拒绝；直接调用本方法时兜底为“不按空闲回收”，不得再被解释为恒过期
+        assertFalse(map.isTimeout(-1L), "负值不得解释为恒过期");
         assertFalse(map.isTimeout(Long.MAX_VALUE), "差值是毫秒级，不可能超过 Long.MAX_VALUE");
     }
 

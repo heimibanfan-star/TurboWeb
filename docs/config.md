@@ -52,7 +52,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 | `maxInFlightResponses` | `8` | 大于 `0` | 单条连接在途响应的深度上限 |
 | `showRequestLog` | `true` | 无 | 请求日志开关，当前版本未接入 |
 | `sessionCheckTime` | `300000` | 不小于 `1000` | 会话回收检查间隔，毫秒 |
-| `sessionMaxNotUseTime` | `-1` | 无 | 会话最大空闲时长，毫秒 |
+| `sessionMaxNotUseTime` | `1800000` | 不小于 `1000`，小于 `60000` 告警 | 会话最大空闲时长，毫秒 |
 | `sessionCheckThreshold` | `256` | 不小于 `1` | 会话数达到该值才执行回收 |
 | `enableHttpSchedulerLimit` | `false` | 无 | 是否限制同时执行的请求数 |
 | `httpSchedulerLimitCount` | `10000` | 不小于 `0` | 同时执行的请求上限 |
@@ -90,7 +90,7 @@ HttpConfig.builder()
 | `sessionMaxNotUseTime` | 空闲超过该时长的会话被判为过期 |
 | `sessionCheckThreshold` | 会话总数低于该值时跳过本轮检查 |
 
-默认 `sessionMaxNotUseTime` 为 `-1`，对任何会话都成立。会话数一旦达到阈值，第一次回收会清掉全部会话，需要会话长期存活时必须显式配成正数。回收的具体过程与自定义 `SessionManager` 的注意事项见 [Session](./session.md)。
+`sessionMaxNotUseTime` 默认 `1800000`（30 分钟），取值必须不小于 `1000`，负值在构建配置时即被拒绝；小于 `60000`（一分钟）时框架记录警告，提示会话可能过早被回收。回收的具体过程与自定义 `SessionManager` 的注意事项见 [Session](./session.md)。
 
 ### 1.4 虚拟线程调度限流
 

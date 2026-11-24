@@ -26,7 +26,7 @@ class HttpConfigTest {
         assertEquals(8, config.getMaxInFlightResponses(), "单连接在途请求数上限默认8");
         assertTrue(config.isShowRequestLog(), "默认显示请求日志");
         assertEquals(300000L, config.getSessionCheckTime());
-        assertEquals(-1L, config.getSessionMaxNotUseTime());
+        assertEquals(1800000L, config.getSessionMaxNotUseTime());
         assertEquals(256L, config.getSessionCheckThreshold());
         assertFalse(config.isEnableHttpSchedulerLimit(), "默认关闭调度器限流");
         assertEquals(10000, config.getHttpSchedulerLimitCount());
@@ -66,6 +66,26 @@ class HttpConfigTest {
         assertThrows(IllegalArgumentException.class, () -> HttpConfig.builder().sessionCheckTime(0L));
         // 判据 `< 1000`：边界 1000 合法（含），消息与 javadoc 同口径"大于等于1000"
         assertDoesNotThrow(() -> HttpConfig.builder().sessionCheckTime(1000L));
+    }
+
+    @Test
+    @DisplayName("sessionMaxNotUseTime 必须大于等于1000，负值一律拒绝")
+    void sessionMaxNotUseTimeFloor() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> HttpConfig.builder().sessionMaxNotUseTime(999L));
+        assertEquals("sessionMaxNotUseTime must be >= 1000", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> HttpConfig.builder().sessionMaxNotUseTime(0L));
+        assertThrows(IllegalArgumentException.class, () -> HttpConfig.builder().sessionMaxNotUseTime(-1L));
+        // 判据 `< 1000`：边界 1000 合法（含）
+        assertDoesNotThrow(() -> HttpConfig.builder().sessionMaxNotUseTime(1000L));
+    }
+
+    @Test
+    @DisplayName("sessionMaxNotUseTime 低于一分钟不拒绝，仅告警，取值原样承载")
+    void sessionMaxNotUseTimeBelowOneMinuteAccepted() {
+        assertDoesNotThrow(() -> HttpConfig.builder().sessionMaxNotUseTime(59_999L));
+        assertEquals(59_999L,
+                HttpConfig.builder().sessionMaxNotUseTime(59_999L).build().getSessionMaxNotUseTime());
     }
 
     @Test
@@ -112,7 +132,7 @@ class HttpConfigTest {
                 .maxInFlightResponses(12)
                 .showRequestLog(false)
                 .sessionCheckTime(1234L)
-                .sessionMaxNotUseTime(5678L)
+                .sessionMaxNotUseTime(123456L)
                 .sessionCheckThreshold(9L)
                 .enableHttpSchedulerLimit(true)
                 .httpSchedulerLimitCount(11)
@@ -124,7 +144,7 @@ class HttpConfigTest {
         assertFalse(config.isShowRequestLog(), "传入 false 必须覆盖默认 true");
         assertTrue(config.isEnableHttpSchedulerLimit());
         assertEquals(1234L, config.getSessionCheckTime());
-        assertEquals(5678L, config.getSessionMaxNotUseTime());
+        assertEquals(123456L, config.getSessionMaxNotUseTime());
         assertEquals(9L, config.getSessionCheckThreshold());
         assertEquals(11, config.getHttpSchedulerLimitCount());
         assertEquals(22, config.getHttpSchedulerLimitCacheThread());

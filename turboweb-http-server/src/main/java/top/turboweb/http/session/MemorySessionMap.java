@@ -172,10 +172,13 @@ public class MemorySessionMap implements HttpSessionStore {
     /**
      * 判断会话是否过期（基于最大不活跃时长）
      *
-     * @param maxNotUseTime 最大不活跃时长（毫秒级）
-     * @return true：已过期；false：未过期
+     * @param maxNotUseTime 最大不活跃时长（毫秒级）；负值按无空闲上限处理，不判过期
+     * @return true：已过期；false：未过期或未启用空闲回收
      */
     public boolean isTimeout(long maxNotUseTime) {
+        if (maxNotUseTime < 0) {
+            return false;
+        }
         long timeMillis = System.currentTimeMillis();
         return timeMillis - lastUseTime > maxNotUseTime;
     }

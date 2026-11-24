@@ -85,7 +85,7 @@ public interface SessionManager {
      * </p>
      *
      * @param checkTime          垃圾回收检查间隔时间（毫秒级）
-     * @param maxNotUseTime      会话最大不活跃时长（毫秒级），超过此时长的会话将被清理
+     * @param maxNotUseTime      会话最大不活跃时长（毫秒级），超过此时长的会话将被清理，不得小于1000
      * @param sessionNumThreshold 触发垃圾回收的会话数量阈值，低于该值时可能不执行清理
      */
     void sessionGC(long checkTime, long maxNotUseTime, long sessionNumThreshold);

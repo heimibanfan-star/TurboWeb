@@ -199,11 +199,15 @@ public class MemorySessionManager implements SessionManager {
      * </p>
      *
      * @param checkTime          垃圾回收的检查间隔时间（单位：毫秒）
-     * @param maxNotUseTime      会话的最大未使用时长（单位：毫秒），超过此时长的会话将被清理
+     * @param maxNotUseTime      会话的最大未使用时长（单位：毫秒），超过此时长的会话将被清理，必须大于等于1000
      * @param checkForSessionNums 触发垃圾回收的会话数量阈值，低于该值时不执行清理
+     * @throws IllegalArgumentException 当 {@code maxNotUseTime} 小于1000时抛出
      */
     @Override
     public void sessionGC(long checkTime, long maxNotUseTime, long checkForSessionNums) {
+        if (maxNotUseTime < 1000) {
+            throw new IllegalArgumentException("maxNotUseTime must be >= 1000");
+        }
         if (!isStartGC.compareAndSet(false, true)) {
             return;
         }

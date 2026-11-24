@@ -144,7 +144,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 | 参数 | 默认值 | 约束 | 作用 |
 | --- | --- | --- | --- |
 | `sessionCheckTime` | `300000` | 不小于 `1000` | 回收线程多久检查一次 |
-| `sessionMaxNotUseTime` | `-1` | 无 | 会话空闲超过该时长即视为过期，单位毫秒 |
+| `sessionMaxNotUseTime` | `1800000` | 不小于 `1000`，小于 `60000` 告警 | 会话空闲超过该时长即视为过期，单位毫秒 |
 | `sessionCheckThreshold` | `256` | 不小于 `1` | 会话总数低于该值时跳过本次检查 |
 
 回收的实际行为：
@@ -153,7 +153,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 - 达到阈值后取写锁，逐个检查：空闲时间超过 `sessionMaxNotUseTime` 的会话整体删除，其余会话清理其中已过期的属性。
 - 取写锁期间，正在处理请求的会话访问会被阻塞，检查结束后恢复。检查间隔不要设得太小。
 
-`sessionMaxNotUseTime` 的默认值 `-1` 需要特别注意：判定条件是“当前时间减去最后使用时间大于该值”，负数对任何会话都成立。也就是说，一旦会话数达到阈值，第一次回收就会把所有会话清掉。需要会话长期存活时，务必显式配置一个正数。
+`sessionMaxNotUseTime` 默认 `1800000`（30 分钟），取值必须不小于 `1000`，负值在构建配置时即被拒绝；小于 `60000`（一分钟）时只记录警告而不拒绝，提示会话可能过早被回收。
 
 会话是单机内存存储，进程重启即丢失，多个实例之间也不共享。
 

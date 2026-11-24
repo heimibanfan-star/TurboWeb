@@ -1,5 +1,8 @@
 package top.turboweb.http.server.config;
 
+import io.netty.util.internal.logging.InternalLogger;
+import io.netty.util.internal.logging.InternalLoggerFactory;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
@@ -22,6 +25,8 @@ import java.util.Objects;
  * }</pre>
  */
 public final class HttpConfig {
+
+    private static final InternalLogger log = InternalLoggerFactory.getInstance(HttpConfig.class);
 
     /**
      * 单连接在途请求数上限：请求游标与写出游标的差值在派发时超过即断连，
@@ -147,7 +152,7 @@ public final class HttpConfig {
 
         private long sessionCheckTime = 300000;
 
-        private long sessionMaxNotUseTime = -1;
+        private long sessionMaxNotUseTime = 1800000;
 
         private long sessionCheckThreshold = 256;
 
@@ -203,9 +208,17 @@ public final class HttpConfig {
         /**
          * 设置session最大不活跃时间
          *
-         * @param sessionMaxNotUseTime session最大不活跃时间，单位ms
+         * @param sessionMaxNotUseTime session最大不活跃时间，单位ms，必须大于等于1000；
+         *                             小于60000时记录警告，会话可能过早被回收
          */
         public Builder sessionMaxNotUseTime(long sessionMaxNotUseTime) {
+            if (sessionMaxNotUseTime < 1000) {
+                throw new IllegalArgumentException("sessionMaxNotUseTime must be >= 1000");
+            }
+            if (sessionMaxNotUseTime < 60_000) {
+                log.warn("sessionMaxNotUseTime is less than 60000 ms, sessions may expire too quickly: {}",
+                        sessionMaxNotUseTime);
+            }
             this.sessionMaxNotUseTime = sessionMaxNotUseTime;
             return this;
         }
