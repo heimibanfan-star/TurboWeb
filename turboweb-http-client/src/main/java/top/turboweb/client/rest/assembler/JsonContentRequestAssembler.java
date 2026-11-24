@@ -1,6 +1,5 @@
 package top.turboweb.client.rest.assembler;
 
-import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.JsonRequestOptions;
 import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
@@ -19,7 +18,7 @@ import top.turboweb.serializer.JsonSerializer;
  * <p>请求体与其 Content-Type 成对产出，选项自行声明 Content-Type 时无法保证两者一致，装配拒绝；
  * 序列化器抛出的异常原样透传。判空、选项类型校验、查询参数并入与其余请求头并入由基类承载。</p>
  */
-public class JsonContentRequestAssembler extends AbstractRequestAssembler {
+public class JsonContentRequestAssembler extends AbstractRequestAssembler<JsonRequestOptions> {
 
     private static final String CONTENT_TYPE = "Content-Type";
     private static final String JSON_CONTENT_TYPE_PREFIX = "application/json; charset=";
@@ -37,15 +36,14 @@ public class JsonContentRequestAssembler extends AbstractRequestAssembler {
      */
     @Override
     protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                            AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
-        JsonRequestOptions json = (JsonRequestOptions) options;
-        if (json.headers().get(CONTENT_TYPE) != null) {
+                                            JsonRequestOptions options, JsonSerializer jsonSerializer) {
+        if (options.headers().get(CONTENT_TYPE) != null) {
             throw new IllegalArgumentException(
                     "options must not declare Content-Type, the json assembler sets it with the body");
         }
-        byte[] body = jsonSerializer.beanToJson(json.body()).getBytes(json.charset());
+        byte[] body = jsonSerializer.beanToJson(options.body()).getBytes(options.charset());
         ByteRequestMessage message = new ByteRequestMessage(new RequestLine(method, requestTarget), body);
-        message.headers().set(CONTENT_TYPE, JSON_CONTENT_TYPE_PREFIX + json.charset().name());
+        message.headers().set(CONTENT_TYPE, JSON_CONTENT_TYPE_PREFIX + options.charset().name());
         return message;
     }
 
@@ -55,7 +53,7 @@ public class JsonContentRequestAssembler extends AbstractRequestAssembler {
      * @return {@link JsonRequestOptions} 的类型对象
      */
     @Override
-    public Class<? extends AbstractRequestOptions<?>> focusedOptionsClass() {
+    public Class<JsonRequestOptions> focusedOptionsClass() {
         return JsonRequestOptions.class;
     }
 }

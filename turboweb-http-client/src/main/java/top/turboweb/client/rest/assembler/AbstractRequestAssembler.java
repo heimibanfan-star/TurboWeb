@@ -21,8 +21,11 @@ import java.util.Objects;
  * 与选项同名者移除后以选项取值追加于查询尾部，选项新增参数按选项添加顺序追加，
  * 参数名与取值按百分号转义渲染，目标原文无法按 URI 语法解析时拒绝；
  * 调用 {@link #doAssemble} 产出消息；选项请求头逐项并入消息，同名多值保持顺序。</p>
+ *
+ * @param <O> 所关注的请求选项类型
  */
-public abstract class AbstractRequestAssembler implements RequestAssembler {
+public abstract class AbstractRequestAssembler<O extends AbstractRequestOptions<?>>
+        implements RequestAssembler<O> {
 
     /**
      * 装配的模板实现：判空、选项类型校验、查询参数并入与请求头并入在基类完成，
@@ -39,7 +42,7 @@ public abstract class AbstractRequestAssembler implements RequestAssembler {
      */
     @Override
     public final ByteRequestMessage assemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                             AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+                                             O options, JsonSerializer jsonSerializer) {
         Objects.requireNonNull(requestTarget, "requestTarget must not be null");
         Objects.requireNonNull(method, "method must not be null");
         Objects.requireNonNull(options, "options must not be null");
@@ -71,7 +74,7 @@ public abstract class AbstractRequestAssembler implements RequestAssembler {
      * @return 装配好的字节请求消息
      */
     protected abstract ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                                    AbstractRequestOptions<?> options, JsonSerializer jsonSerializer);
+                                                     O options, JsonSerializer jsonSerializer);
 
     /**
      * 将选项查询参数并入请求目标，产出新的请求目标：经 {@link URIBuilder} 重建查询串，

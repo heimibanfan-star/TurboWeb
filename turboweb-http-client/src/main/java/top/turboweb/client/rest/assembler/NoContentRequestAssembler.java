@@ -1,6 +1,5 @@
 package top.turboweb.client.rest.assembler;
 
-import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.RequestOptions;
 import top.turboweb.http.core.message.ByteRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
@@ -14,7 +13,7 @@ import top.turboweb.serializer.JsonSerializer;
  * <p>判空、选项类型校验、查询参数并入与请求头并入等通用步骤由基类承载，
  * 本类仅按请求行产出内容为空字节数组的消息；JSON 序列化器不参与装配。</p>
  */
-public class NoContentRequestAssembler extends AbstractRequestAssembler {
+public class NoContentRequestAssembler extends AbstractRequestAssembler<RequestOptions> {
 
     private static final byte[] EMPTY_BODY = new byte[0];
 
@@ -29,7 +28,7 @@ public class NoContentRequestAssembler extends AbstractRequestAssembler {
      */
     @Override
     protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                            AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+                                            RequestOptions options, JsonSerializer jsonSerializer) {
         return new ByteRequestMessage(new RequestLine(method, requestTarget), EMPTY_BODY);
     }
 
@@ -39,7 +38,7 @@ public class NoContentRequestAssembler extends AbstractRequestAssembler {
      * @return {@link RequestOptions} 的类型对象
      */
     @Override
-    public Class<? extends AbstractRequestOptions<?>> focusedOptionsClass() {
+    public Class<RequestOptions> focusedOptionsClass() {
         return RequestOptions.class;
     }
 }

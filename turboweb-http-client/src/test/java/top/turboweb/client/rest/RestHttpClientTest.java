@@ -10,6 +10,8 @@ import top.turboweb.client.core.ReactiveHttpClientEngine;
 import top.turboweb.client.core.StreamHandle;
 import top.turboweb.client.core.StreamHandler;
 import top.turboweb.client.rest.assembler.AbstractRequestAssembler;
+import top.turboweb.client.rest.assembler.FormContentRequestAssembler;
+import top.turboweb.client.rest.assembler.JsonContentRequestAssembler;
 import top.turboweb.client.rest.assembler.NoContentRequestAssembler;
 import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.FormRequestOptions;
@@ -91,25 +93,26 @@ class RestHttpClientTest {
     /**
      * 固定请求体的自定义装配器：关注指定选项类型，产出固定文本的请求体，供钉住自定义登记生效。
      */
-    private static final class FixedBodyAssembler extends AbstractRequestAssembler {
+    private static final class FixedBodyAssembler<O extends AbstractRequestOptions<?>>
+            extends AbstractRequestAssembler<O> {
 
-        private final Class<? extends AbstractRequestOptions<?>> optionsClass;
+        private final Class<O> optionsClass;
         private final String body;
 
-        FixedBodyAssembler(Class<? extends AbstractRequestOptions<?>> optionsClass, String body) {
+        FixedBodyAssembler(Class<O> optionsClass, String body) {
             this.optionsClass = optionsClass;
             this.body = body;
         }
 
         @Override
         protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                                AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+                                                O options, JsonSerializer jsonSerializer) {
             return new ByteRequestMessage(new RequestLine(method, requestTarget),
                     body.getBytes(StandardCharsets.UTF_8));
         }
 
         @Override
-        public Class<? extends AbstractRequestOptions<?>> focusedOptionsClass() {
+        public Class<O> focusedOptionsClass() {
             return optionsClass;
         }
     }
@@ -335,7 +338,7 @@ class RestHttpClientTest {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = RestHttpClient.builder()
                 .engine(engine)
-                .assembler(UnregisteredOptions.class, new FixedBodyAssembler(UnregisteredOptions.class, "custom-body"))
+                .assembler(UnregisteredOptions.class, new FixedBodyAssembler<>(UnregisteredOptions.class, "custom-body"))
                 .build();
 
         client.post("http://example.com/api", new UnregisteredOptions().queryParam("page", "2"));
@@ -348,13 +351,12 @@ class RestHttpClientTest {
     @Test
     @DisplayName("登记内置已含的选项类型时拒绝")
     void customAssemblerConflictingWithBuiltInRejected() {
-        List<Class<? extends AbstractRequestOptions<?>>> builtInTypes =
-                List.of(RequestOptions.class, FormRequestOptions.class, JsonRequestOptions.class);
-
-        for (Class<? extends AbstractRequestOptions<?>> type : builtInTypes) {
-            assertThrows(IllegalArgumentException.class,
-                    () -> RestHttpClient.builder().assembler(type, new NoContentRequestAssembler()));
-        }
+        assertThrows(IllegalArgumentException.class, () -> RestHttpClient.builder()
+                .assembler(RequestOptions.class, new NoContentRequestAssembler()));
+        assertThrows(IllegalArgumentException.class, () -> RestHttpClient.builder()
+                .assembler(FormRequestOptions.class, new FormContentRequestAssembler()));
+        assertThrows(IllegalArgumentException.class, () -> RestHttpClient.builder()
+                .assembler(JsonRequestOptions.class, new JsonContentRequestAssembler()));
     }
 
     @Test
@@ -363,7 +365,7 @@ class RestHttpClientTest {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = RestHttpClient.builder()
                 .engine(engine)
-                .assembler(CustomJsonOptions.class, new FixedBodyAssembler(CustomJsonOptions.class, "json-override"))
+                .assembler(CustomJsonOptions.class, new FixedBodyAssembler<>(CustomJsonOptions.class, "json-override"))
                 .build();
 
         client.post("http://example.com/api", new CustomJsonOptions(Map.of("name", "turbo")));
@@ -379,8 +381,8 @@ class RestHttpClientTest {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient client = RestHttpClient.builder()
                 .engine(engine)
-                .assembler(UnregisteredOptions.class, new FixedBodyAssembler(UnregisteredOptions.class, "first"))
-                .assembler(UnregisteredOptions.class, new FixedBodyAssembler(UnregisteredOptions.class, "second"))
+                .assembler(UnregisteredOptions.class, new FixedBodyAssembler<>(UnregisteredOptions.class, "first"))
+                .assembler(UnregisteredOptions.class, new FixedBodyAssembler<>(UnregisteredOptions.class, "second"))
                 .build();
 
         client.post("http://example.com/api", new UnregisteredOptions());
@@ -395,7 +397,7 @@ class RestHttpClientTest {
         CapturingEngine engine = new CapturingEngine();
         RestHttpClient custom = RestHttpClient.builder()
                 .engine(engine)
-                .assembler(UnregisteredOptions.class, new FixedBodyAssembler(UnregisteredOptions.class, "custom-body"))
+                .assembler(UnregisteredOptions.class, new FixedBodyAssembler<>(UnregisteredOptions.class, "custom-body"))
                 .build();
         RestHttpClient plain = RestHttpClient.builder().engine(new CapturingEngine()).build();
 

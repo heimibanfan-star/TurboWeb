@@ -1,6 +1,5 @@
 package top.turboweb.client.rest.assembler;
 
-import top.turboweb.client.rest.options.AbstractRequestOptions;
 import top.turboweb.client.rest.options.BinaryField;
 import top.turboweb.client.rest.options.Field;
 import top.turboweb.client.rest.options.FormRequestOptions;
@@ -35,7 +34,7 @@ import java.util.UUID;
  * <p>请求体与其 Content-Type 成对产出，选项自行声明 Content-Type 时无法保证两者一致，装配拒绝。
  * 判空、选项类型校验、查询参数并入与其余请求头并入由基类承载；JSON 序列化器不参与装配。</p>
  */
-public class FormContentRequestAssembler extends AbstractRequestAssembler {
+public class FormContentRequestAssembler extends AbstractRequestAssembler<FormRequestOptions> {
 
     private static final String CONTENT_TYPE = "Content-Type";
     private static final String URL_FORM_CONTENT_TYPE =
@@ -56,13 +55,12 @@ public class FormContentRequestAssembler extends AbstractRequestAssembler {
      */
     @Override
     protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                            AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
-        FormRequestOptions form = (FormRequestOptions) options;
-        if (form.headers().get(CONTENT_TYPE) != null) {
+                                            FormRequestOptions options, JsonSerializer jsonSerializer) {
+        if (options.headers().get(CONTENT_TYPE) != null) {
             throw new IllegalArgumentException(
                     "options must not declare Content-Type, the form assembler sets it with the body");
         }
-        List<Field> fields = form.fields();
+        List<Field> fields = options.fields();
         boolean multipart = fields.stream().anyMatch(BinaryField.class::isInstance);
         String boundary = multipart ? nextBoundary() : null;
         byte[] body = multipart ? multipartBody(fields, boundary) : urlencodedBody(fields);
@@ -78,7 +76,7 @@ public class FormContentRequestAssembler extends AbstractRequestAssembler {
      * @return {@link FormRequestOptions} 的类型对象
      */
     @Override
-    public Class<? extends AbstractRequestOptions<?>> focusedOptionsClass() {
+    public Class<FormRequestOptions> focusedOptionsClass() {
         return FormRequestOptions.class;
     }
 

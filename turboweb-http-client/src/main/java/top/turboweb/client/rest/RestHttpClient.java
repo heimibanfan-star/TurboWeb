@@ -47,7 +47,7 @@ public class RestHttpClient {
     private final HttpClientEngine engine;
     private final String baseUrl;
     private final JsonSerializer jsonSerializer;
-    private final Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler> assemblers;
+    private final Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler<?>> assemblers;
 
     /**
      * 由建造者装配客户端，序列化器缺省取 Jackson 实现，
@@ -226,7 +226,10 @@ public class RestHttpClient {
      */
     private ClientResult send(HttpRequestMethod method, String url, AbstractRequestOptions<?> options) {
         Objects.requireNonNull(options, "options must not be null");
-        RequestAssembler assembler = selectAssembler(options);
+        // 择取按选项运行时类查表，登记键与装配器类型的关联编译器无从得知，转换收在本方法内
+        @SuppressWarnings("unchecked")
+        RequestAssembler<AbstractRequestOptions<?>> assembler =
+                (RequestAssembler<AbstractRequestOptions<?>>) selectAssembler(options);
         ByteRequestMessage assembled =
                 assembler.assemble(new RequestTarget(url), method, options, jsonSerializer);
         return new ClientResult(engine.request(assembled), jsonSerializer);
@@ -236,8 +239,8 @@ public class RestHttpClient {
      * 按选项运行时类精确择取装配器：只命中登记表中与运行时类完全一致的项，
      * 不沿父类链路回落，未登记时拒绝。
      */
-    private RequestAssembler selectAssembler(AbstractRequestOptions<?> options) {
-        RequestAssembler assembler = assemblers.get(options.getClass());
+    private RequestAssembler<?> selectAssembler(AbstractRequestOptions<?> options) {
+        RequestAssembler<?> assembler = assemblers.get(options.getClass());
         if (assembler == null) {
             throw new IllegalArgumentException(
                     "unsupported request options type: " + options.getClass().getName());
@@ -271,7 +274,7 @@ public class RestHttpClient {
          * 内置装配器登记表：选项类型到装配器的映射，按选项运行时类型精确择取。
          * 装配器均无可变状态，静态登记一份复用，不经建造者配置。
          */
-        private static final Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler> ASSEMBLERS =
+        private static final Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler<?>> ASSEMBLERS =
                 Map.of(
                         RequestOptions.class, new NoContentRequestAssembler(),
                         FormRequestOptions.class, new FormContentRequestAssembler(),
@@ -281,13 +284,13 @@ public class RestHttpClient {
          * 自定义装配器登记表：经 {@link #assembler} 登记，构建时与内置登记表合并。
          * 内置登记表已含的选项类型拒绝登记，同一选项类型重复登记以最后一次为准。
          */
-        private final Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler> customAssemblers =
+        private final Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler<?>> customAssemblers =
                 new HashMap<>();
 
         /**
          * 客户端使用的装配器登记表：构建时由内置登记表与自定义登记表合并产出。
          */
-        private Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler> assemblers;
+        private Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler<?>> assemblers;
 
         private HttpClientEngine engine;
         private String baseUrl;
@@ -334,16 +337,18 @@ public class RestHttpClient {
 
         /**
          * 登记自定义装配器：将选项类型映射到装配器，构建时与内置登记表合并。
+         * 选项类型与装配器的所关注类型由同一类型参数绑定，两者不一致时编译期拒绝；
          * 内置登记表已含该选项类型时拒绝登记；同一选项类型重复登记以最后一次为准。
          *
          * @param optionsType 所登记的请求选项类型，不能为 {@code null}
          * @param assembler   该选项类型对应的请求装配器，不能为 {@code null}
+         * @param <O>         所登记的请求选项类型
          * @return 本建造者
          * @throws NullPointerException     当任一参数为 {@code null} 时抛出
          * @throws IllegalArgumentException 当内置登记表已含该选项类型时抛出
          */
-        public Builder assembler(Class<? extends AbstractRequestOptions<?>> optionsType,
-                                 RequestAssembler assembler) {
+        public <O extends AbstractRequestOptions<?>> Builder assembler(Class<O> optionsType,
+                                                                       RequestAssembler<O> assembler) {
             Objects.requireNonNull(optionsType, "optionsType must not be null");
             Objects.requireNonNull(assembler, "assembler must not be null");
             if (ASSEMBLERS.containsKey(optionsType)) {
@@ -364,7 +369,7 @@ public class RestHttpClient {
             if (engine == null) {
                 throw new IllegalStateException("engine must be set before build");
             }
-            Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler> merged = new HashMap<>(ASSEMBLERS);
+            Map<Class<? extends AbstractRequestOptions<?>>, RequestAssembler<?>> merged = new HashMap<>(ASSEMBLERS);
             merged.putAll(customAssemblers);
             this.assemblers = merged;
             return new RestHttpClient(this);

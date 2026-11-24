@@ -108,12 +108,15 @@ class NoContentRequestAssemblerTest {
 
     @Test
     @DisplayName("仅接受默认请求选项，其余选项类型拒绝")
+    @SuppressWarnings({"rawtypes", "unchecked"})
     void rejectsOtherOptionsType() {
+        // 泛型签名下错配调用无法通过编译，此处以原始类型构造未检查调用，验证模板的运行期防线
+        RequestAssembler loose = assembler;
         JsonRequestOptions jsonOptions = new JsonRequestOptions("body");
         FormRequestOptions formOptions = new FormRequestOptions();
-        assertThrows(IllegalArgumentException.class, () -> assembler.assemble(
+        assertThrows(IllegalArgumentException.class, () -> loose.assemble(
                 new RequestTarget("/p"), HttpRequestMethod.GET, jsonOptions, jsonSerializer));
-        assertThrows(IllegalArgumentException.class, () -> assembler.assemble(
+        assertThrows(IllegalArgumentException.class, () -> loose.assemble(
                 new RequestTarget("/p"), HttpRequestMethod.GET, formOptions, jsonSerializer));
     }
 

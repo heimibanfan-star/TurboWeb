@@ -133,20 +133,21 @@ class RestHttpClientRobustnessTest {
     /**
      * 记录序列化器入参的自定义装配器：用于钉住客户端把自身序列化器传给装配器。
      */
-    private static final class SerializerRecordingAssembler extends AbstractRequestAssembler {
+    private static final class SerializerRecordingAssembler
+            extends AbstractRequestAssembler<UnregisteredOptions> {
 
         private final AtomicReference<JsonSerializer> seenSerializer = new AtomicReference<>();
 
         @Override
         protected ByteRequestMessage doAssemble(RequestTarget requestTarget, HttpRequestMethod method,
-                                                AbstractRequestOptions<?> options, JsonSerializer jsonSerializer) {
+                                                UnregisteredOptions options, JsonSerializer jsonSerializer) {
             seenSerializer.set(jsonSerializer);
             return new ByteRequestMessage(new RequestLine(method, requestTarget),
                     "custom".getBytes(StandardCharsets.UTF_8));
         }
 
         @Override
-        public Class<? extends AbstractRequestOptions<?>> focusedOptionsClass() {
+        public Class<UnregisteredOptions> focusedOptionsClass() {
             return UnregisteredOptions.class;
         }
     }
