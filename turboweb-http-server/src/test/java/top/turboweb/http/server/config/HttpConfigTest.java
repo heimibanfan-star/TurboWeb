@@ -25,6 +25,7 @@ class HttpConfigTest {
 
         assertEquals(8, config.getMaxInFlightResponses(), "单连接在途请求数上限默认8");
         assertTrue(config.isShowRequestLog(), "默认显示请求日志");
+        assertFalse(config.isShowExceptionStack(), "默认不在错误页回显异常栈");
         assertEquals(300000L, config.getSessionCheckTime());
         assertEquals(1800000L, config.getSessionMaxNotUseTime());
         assertEquals(256L, config.getSessionCheckThreshold());
@@ -131,6 +132,7 @@ class HttpConfigTest {
         HttpConfig config = HttpConfig.builder()
                 .maxInFlightResponses(12)
                 .showRequestLog(false)
+                .showExceptionStack(true)
                 .sessionCheckTime(1234L)
                 .sessionMaxNotUseTime(123456L)
                 .sessionCheckThreshold(9L)
@@ -142,6 +144,7 @@ class HttpConfigTest {
 
         assertEquals(12, config.getMaxInFlightResponses());
         assertFalse(config.isShowRequestLog(), "传入 false 必须覆盖默认 true");
+        assertTrue(config.isShowExceptionStack(), "传入 true 必须覆盖默认 false");
         assertTrue(config.isEnableHttpSchedulerLimit());
         assertEquals(1234L, config.getSessionCheckTime());
         assertEquals(123456L, config.getSessionMaxNotUseTime());

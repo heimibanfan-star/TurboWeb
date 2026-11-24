@@ -100,6 +100,13 @@ class ExceptionHandlerManagerTest {
         }
     }
 
+    /** 断言兜底页不回显堆栈：pre 区块为空且不含本测试类的栈帧。 */
+    private static void assertNoStackTrace(String body) {
+        assertTrue(body.contains("<pre></pre>"), "关闭堆栈回显时堆栈区块必须保持为空");
+        assertFalse(body.contains("at top.turboweb.http.handler.ExceptionHandlerManagerTest."),
+                "关闭堆栈回显时不得出现栈帧");
+    }
+
     @Test
     @DisplayName("处理器实例集合为 null 时构造抛 NullPointerException")
     void constructorRejectsNullHandlerSet() {
@@ -163,17 +170,20 @@ class ExceptionHandlerManagerTest {
     }
 
     @Test
-    @DisplayName("参数非异常类型或多参数的公有方法不认领，整体走兜底")
+    @DisplayName("参数非异常类型或多参数的公有方法不认领，兜底页只回显摘要")
     void methodsOutsideSignatureAreIgnored() {
         ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of(new NotHandlerMethods()));
 
-        assertServerError(manager.handle(new RuntimeException("nothing-registered")),
+        HttpResult result = manager.handle(new RuntimeException("nothing-registered"));
+
+        assertServerError(result,
                 "500 Internal Server Error",
-                "java.lang.RuntimeException: nothing-registered");
+                "Exception type: java.lang.RuntimeException, message: nothing-registered");
+        assertNoStackTrace((String) result.data());
     }
 
     @Test
-    @DisplayName("处理器自身抛出异常时兜底 500，正文携带原始异常完整栈")
+    @DisplayName("处理器自身抛出异常时兜底 500，默认不回显堆栈")
     void handlerFailureFallsBackToServerError() {
         ExplodingHandler exploding = new ExplodingHandler();
         ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of(exploding));
@@ -182,14 +192,15 @@ class ExceptionHandlerManagerTest {
 
         assertServerError(result,
                 "500 Internal Server Error",
-                "java.lang.RuntimeException: in");
+                "Exception type: java.lang.RuntimeException, message: in");
+        assertNoStackTrace((String) result.data());
         assertEquals(1, exploding.calls, "处理器已执行一次并抛出");
     }
 
     @Test
-    @DisplayName("兜底页面异常栈经 HTML 转义，消息中的标记不透传为原始标签")
+    @DisplayName("开启堆栈回显时，页面携带转义后的完整栈且标记不透传为原始标签")
     void fallbackPageEscapesHtmlInStackText() {
-        ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of());
+        ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of(), true);
 
         HttpResult result = manager.handle(new RuntimeException("&<b>\"quote\"'apos'"));
 
@@ -200,6 +211,8 @@ class ExceptionHandlerManagerTest {
         assertTrue(body.contains("&quot;quote&quot;"), body);
         assertTrue(body.contains("&#39;apos&#39;"), body);
         assertFalse(body.contains("<b>"), "转义后不得残留可执行的原始标签");
+        assertTrue(body.contains("at top.turboweb.http.handler.ExceptionHandlerManagerTest."),
+                "开启开关后必须回显栈帧");
     }
 
     @Test
@@ -232,14 +245,18 @@ class ExceptionHandlerManagerTest {
     }
 
     @Test
-    @DisplayName("其余错误码的路由异常无处理器命中时仍兜底 500")
+    @DisplayName("其余错误码的路由异常无处理器命中时仍兜底 500，且默认不回显堆栈")
     void otherRouterErrorCodeStillFallsBackToServerError() {
         ExceptionHandlerManager manager = new ExceptionHandlerManager(Set.of());
 
-        assertServerError(manager.handle(new RouteHandlerException(
-                new IllegalStateException("invoke-fail"), ErrorCode.RouterInvokeError)),
+        HttpResult result = manager.handle(new RouteHandlerException(
+                new IllegalStateException("invoke-fail"), ErrorCode.RouterInvokeError));
+
+        assertServerError(result,
                 "500 Internal Server Error",
+                "Exception type: top.turboweb.http.exception.RouteHandlerException",
                 "invoke-fail");
+        assertNoStackTrace((String) result.data());
     }
 
     @Test

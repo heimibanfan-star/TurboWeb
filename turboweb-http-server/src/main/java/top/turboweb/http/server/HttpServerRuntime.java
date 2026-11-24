@@ -400,7 +400,8 @@ public class HttpServerRuntime implements ServerRuntime {
                     .corsConfig(this.corsConfig != null
                             ? this.corsConfig
                             : HttpCorsConfig.builder().build())
-                    .exceptionHandlerManager(new ExceptionHandlerManager(Set.copyOf(this.exceptionHandlers)))
+                    .exceptionHandlerManager(new ExceptionHandlerManager(
+                            Set.copyOf(this.exceptionHandlers), httpConfig.isShowExceptionStack()))
                     .sessionManagerHolder(createSessionManagerHolder())
                     .defaultCharset(httpConfig.getDefaultCharset())
                     .contentParserManager(new HttpContentParserManager(httpConfig.getDefaultCharset(), this.contentParsers))

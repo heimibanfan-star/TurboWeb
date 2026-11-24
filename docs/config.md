@@ -3,7 +3,7 @@
 TurboWeb 的可调参数分两个对象存放：
 
 - `ServerConfig`：服务器层参数，决定监听线程、连接上限、协议、请求体大小与连接空闲回收，构造 `BootStrapWebServer` 时传入；
-- `HttpConfig`：HTTP 应用层参数，决定单连接在途响应上限、会话回收、调度限流与缺省字符集，通过 `HttpServerRuntime.builder().config(...)` 传入。
+- `HttpConfig`：HTTP 应用层参数，决定单连接在途响应上限、会话回收、调度限流、错误页堆栈回显与缺省字符集，通过 `HttpServerRuntime.builder().config(...)` 传入。
 
 两个配置都是不可变对象，用建造者组装，链式方法名与参数同名。取值非法时在调用链式方法的那一刻就抛 `IllegalArgumentException`，不会拖到启动时才报错。
 
@@ -18,6 +18,7 @@ Session 管理器、JSON 序列化器、中间件、异常处理器、内容解�
 - `ServerConfig` 新增 `idleCloseTime`：连接空闲回收阈值，见 3.4。
 - 调度限流四参数保留，语义不变；限流的承载从旧调度器换成了微任务执行器的虚拟线程实现。
 - 应用装配入口由 `HttpRequestApplication.Builder` 改为 `HttpServerRuntime.builder()`，配置通过 `config(...)` 整体传入。
+- `showExceptionStack` 新增：500 错误页默认只回显异常类型与消息，需要完整栈时显式开启，见 1.6。
 
 ## 1. 应用级参数：HttpConfig
 
@@ -51,6 +52,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 | --- | --- | --- | --- |
 | `maxInFlightResponses` | `8` | 大于 `0` | 单条连接在途响应的深度上限 |
 | `showRequestLog` | `true` | 无 | 请求日志开关，当前版本未接入 |
+| `showExceptionStack` | `false` | 无 | 500 错误页是否回显完整异常栈 |
 | `sessionCheckTime` | `300000` | 不小于 `1000` | 会话回收检查间隔，毫秒 |
 | `sessionMaxNotUseTime` | `1800000` | 不小于 `1000`，小于 `60000` 告警 | 会话最大空闲时长，毫秒 |
 | `sessionCheckThreshold` | `256` | 不小于 `1` | 会话数达到该值才执行回收 |
@@ -127,6 +129,18 @@ HttpConfig.builder()
 - Cookie 的值、下载文件的文件名按它编码。
 
 请求头里声明了 `charset` 时，只影响请求体解码，其余三处仍然取缺省字符集。
+
+### 1.6 错误页堆栈回显
+
+`showExceptionStack` 控制 500 兜底错误页是否回显 `printStackTrace` 的完整输出，默认 `false`。关闭时页面只展示异常类型与异常消息；开启后附带完整栈与 `Caused by` 链。
+
+```java
+HttpConfig.builder()
+        .showExceptionStack(true) // 仅建议在本机或测试环境开启
+        .build();
+```
+
+两种模式下完整栈都会以 ERROR 级写入服务端日志。对公网暴露的服务保持默认关闭，避免异常栈里的包路径、类名与调用关系被客户端套取。
 
 ## 2. 跨域配置：HttpCorsConfig
 

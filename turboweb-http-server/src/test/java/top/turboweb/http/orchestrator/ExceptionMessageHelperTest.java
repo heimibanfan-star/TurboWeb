@@ -47,13 +47,37 @@ class ExceptionMessageHelperTest {
     }
 
     @Test
-    void errorMessageRendersTypeAndEscapedStackOfThrowable() {
+    void errorMessageWithoutStackRendersSummaryOnly() {
         RuntimeException boom = new RuntimeException("<script>boom");
 
-        String html = ExceptionMessageHelper.errorMessage(boom);
+        String html = ExceptionMessageHelper.errorMessage(boom, false);
 
         assertTrue(html.contains("<h1>500 Internal Server Error</h1>"), "500 页必须带 500 标题");
-        assertTrue(html.contains("Exception type: java.lang.RuntimeException</p>"), "类型段落必须展示异常全限定类名");
+        assertTrue(html.contains("Exception type: java.lang.RuntimeException, message: &lt;script&gt;boom</p>"),
+                "摘要段落展示异常全限定类名与转义后的消息");
+        assertTrue(html.contains("<pre></pre>"), "关闭堆栈回显时堆栈区块保持为空");
+        assertFalse(html.contains("at top.turboweb.http.orchestrator.ExceptionMessageHelperTest."),
+                "关闭堆栈回显时不得携带栈帧");
+        assertFalse(html.contains("<script>"), "原始脚本标签不得透传给浏览器");
+    }
+
+    @Test
+    void errorMessageWithoutMessageRendersTypeOnly() {
+        String html = ExceptionMessageHelper.errorMessage(new IllegalStateException(), false);
+
+        assertTrue(html.contains("<p class=\"error-message\">Exception type: java.lang.IllegalStateException</p>"),
+                "消息为空时摘要只展示异常类型");
+    }
+
+    @Test
+    void errorMessageWithStackRendersTypeAndEscapedStackOfThrowable() {
+        RuntimeException boom = new RuntimeException("<script>boom");
+
+        String html = ExceptionMessageHelper.errorMessage(boom, true);
+
+        assertTrue(html.contains("<h1>500 Internal Server Error</h1>"), "500 页必须带 500 标题");
+        assertTrue(html.contains("Exception type: java.lang.RuntimeException, message: &lt;script&gt;boom</p>"),
+                "类型段落必须展示异常全限定类名与转义后的消息");
         assertTrue(html.contains("&lt;script&gt;boom"), "栈首行的消息必须经 HTML 转义");
         assertFalse(html.contains("<script>"), "原始脚本标签不得透传给浏览器");
         assertTrue(html.contains("at top.turboweb.http.orchestrator.ExceptionMessageHelperTest."),
@@ -64,7 +88,7 @@ class ExceptionMessageHelperTest {
     void errorMessageIncludesCausedByChain() {
         Exception outer = new Exception("outer", new IllegalStateException("inner<bad>"));
 
-        String html = ExceptionMessageHelper.errorMessage(outer);
+        String html = ExceptionMessageHelper.errorMessage(outer, true);
 
         assertTrue(html.contains("Caused by: java.lang.IllegalStateException: inner&lt;bad&gt;"),
                 "栈文本必须含 Caused by 链且链上消息同样转义");

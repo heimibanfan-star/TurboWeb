@@ -5,8 +5,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.server.HttpServerRuntime;
+import top.turboweb.http.server.config.HttpConfig;
 import top.turboweb.http.testkit.RecordingMiddleware;
 import top.turboweb.http.testkit.Servers;
 
@@ -91,5 +93,46 @@ class SmokeIT {
         assertTrue(secondEvents.contains("destroy:second"),
                 "应用关闭必须销毁中间件链，事件: " + secondEvents);
         // 注意：此处刻意不断言"端口拒绝连接"也不sleep等待——Netty静默期异步，见 spec §7.3-7.4
+    }
+
+    @Test
+    @DisplayName("500 兜底页默认不回显堆栈，开启 showExceptionStack 后回显")
+    void errorPageStackEchoFollowsConfig() throws Exception {
+        try (Servers local = Servers.start(new HttpServerRuntime.Builder()
+                .middleware(throwingMiddleware("boom-default"))
+                .build())) {
+            HttpResponse<String> response = send(local.baseUrl() + "/boom");
+
+            assertEquals(500, response.statusCode());
+            assertTrue(response.body().contains("message: boom-default"), response.body());
+            assertFalse(response.body().contains("at top.turboweb.http."), "默认不得回显栈帧");
+        }
+
+        try (Servers local = Servers.start(new HttpServerRuntime.Builder()
+                .middleware(throwingMiddleware("boom-enabled"))
+                .config(HttpConfig.builder().showExceptionStack(true).build())
+                .build())) {
+            HttpResponse<String> response = send(local.baseUrl() + "/boom");
+
+            assertEquals(500, response.statusCode());
+            assertTrue(response.body().contains("at top.turboweb.http."), "开启后必须回显栈帧");
+        }
+    }
+
+    private static Middleware throwingMiddleware(String message) {
+        return new Middleware() {
+            @Override
+            public Object invoke(HttpContext ctx) {
+                throw new IllegalStateException(message);
+            }
+        };
+    }
+
+    private HttpResponse<String> send(String url) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
     }
 }

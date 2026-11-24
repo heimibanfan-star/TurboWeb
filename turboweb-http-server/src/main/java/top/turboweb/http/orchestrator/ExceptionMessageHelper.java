@@ -182,19 +182,30 @@ public class ExceptionMessageHelper {
     }
 
     /**
-     * 生成服务器异常的 500 错误页面文本：首部信息展示异常类型，
-     * 堆栈为完整异常栈，栈文本（含 Caused by 链）经 HTML 转义后嵌入可横向滚动的 pre 区块。
+     * 生成服务器异常的 500 错误页面文本：首部信息展示异常类型与异常消息（消息为空时只展示类型），
+     * 均经 HTML 转义后嵌入页面。
+     * <p>
+     * {@code showStack} 为 {@code true} 时堆栈为完整异常栈（含 Caused by 链），
+     * 经 HTML 转义后嵌入可横向滚动的 pre 区块；为 {@code false} 时堆栈区块保持为空，
+     * 页面只承载状态码与异常摘要。
+     * </p>
      *
      * @param throwable 触发兜底的原始异常
+     * @param showStack 是否回显完整异常栈
      * @return 完整的 HTML 页面文本
      */
-    public static String errorMessage(Throwable throwable) {
+    public static String errorMessage(Throwable throwable, boolean showStack) {
+        String message = throwable.getMessage();
+        String header = "Exception type: " + throwable.getClass().getName()
+                + (message == null ? "" : ", message: " + message);
+        if (!showStack) {
+            return errorPage(StatusLine.INTERNAL_SERVER_ERROR, header, null);
+        }
         StringWriter writer = new StringWriter();
         try (PrintWriter printWriter = new PrintWriter(writer)) {
             throwable.printStackTrace(printWriter);
         }
-        return errorPage(StatusLine.INTERNAL_SERVER_ERROR,
-                "Exception type: " + throwable.getClass().getName(), writer.toString());
+        return errorPage(StatusLine.INTERNAL_SERVER_ERROR, header, writer.toString());
     }
 
     /**

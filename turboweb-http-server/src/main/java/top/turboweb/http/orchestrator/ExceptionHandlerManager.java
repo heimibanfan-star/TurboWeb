@@ -35,7 +35,8 @@ import java.util.Set;
  * 整条继承链均无匹配时，路由异常按错误码携带的 HTTP 状态码兜底——
  * 客户端状态码（4xx）返回对应状态码、展示异常消息的 {@link HttpResult}，服务器状态码（5xx）走 500 兜底；
  * 其余异常与处理器自身执行失败时，
- * 返回 500 状态码、text/html 形式并携带完整异常栈的 {@link HttpResult} 兜底响应。
+ * 返回 500 状态码、text/html 形式的 {@link HttpResult} 兜底响应，
+ * 页面默认只展示异常类型与消息，异常栈是否回显由构造期给定的开关决定。
  * </p>
  */
 public class ExceptionHandlerManager {
@@ -43,6 +44,21 @@ public class ExceptionHandlerManager {
     private static final InternalLogger log = InternalLoggerFactory.getInstance(ExceptionHandlerManager.class);
 
     private final Map<Class<? extends Throwable>, ExceptionHandlerInvoker> handlers;
+
+    /** 500 兜底页是否回显完整异常栈。 */
+    private final boolean showExceptionStack;
+
+    /**
+     * 以关闭异常栈回显的缺省口径构造异常处理器管理器。
+     *
+     * @param handlers 异常处理器实例集合，不能为 null
+     * @throws NullPointerException      handlers 为 null
+     * @throws IllegalStateException     存在两个相同异常类型的处理方法
+     * @throws ExceptionHandlerException 方法句柄不可访问
+     */
+    public ExceptionHandlerManager(Set<Object> handlers) {
+        this(handlers, false);
+    }
 
     /**
      * 构造异常处理器管理器，并对处理器实例集合完成解析初始化。
@@ -54,13 +70,15 @@ public class ExceptionHandlerManager {
      * 抛出 {@link IllegalStateException}。
      * </p>
      *
-     * @param handlers 异常处理器实例集合，不能为 null
-     * @throws NullPointerException          handlers 为 null
+     * @param handlers           异常处理器实例集合，不能为 null
+     * @param showExceptionStack 500 兜底页是否回显完整异常栈
+     * @throws NullPointerException      handlers 为 null
      * @throws IllegalStateException     存在两个相同异常类型的处理方法
      * @throws ExceptionHandlerException 方法句柄不可访问
      */
-    public ExceptionHandlerManager(Set<Object> handlers) {
+    public ExceptionHandlerManager(Set<Object> handlers, boolean showExceptionStack) {
         this.handlers = parseHandlers(Objects.requireNonNull(handlers, "handlers must not be null"));
+        this.showExceptionStack = showExceptionStack;
     }
 
     /**
@@ -73,7 +91,8 @@ public class ExceptionHandlerManager {
      * 客户端状态码（4xx）返回对应状态码、展示异常消息的 {@link HttpResult} 且不记录错误日志，
      * 服务器状态码（5xx）走 500 兜底；
      * 其余无匹配或处理器执行中自身抛出异常的情况，
-     * 构建 500 状态码、text/html 形式并携带完整异常栈的 {@link HttpResult} 兜底响应返回，同时记录日志。
+     * 构建 500 状态码、text/html 形式的 {@link HttpResult} 兜底响应返回，同时记录日志；
+     * 页面默认只展示异常类型与消息，异常栈是否回显由构造期给定的开关决定。
      * </p>
      *
      * @param throwable 待处理的异常
@@ -132,8 +151,9 @@ public class ExceptionHandlerManager {
     }
 
     /**
-     * 构建兜底响应：记录服务器异常日志，并生成完整的 HTML 错误页面，
-     * 页面展示异常类型与可横向滚动的完整异常栈，栈文本经 HTML 转义后输出，
+     * 构建兜底响应：记录服务器异常日志，并生成 HTML 错误页面，
+     * 页面展示异常类型与异常消息；异常栈是否渲染为可横向滚动的 pre 区块
+     * 由构造期开关决定，渲染时栈文本与摘要均经 HTML 转义后输出，
      * 消息中的标记字符不会作为原始标签透传给浏览器。
      *
      * @param throwable 触发兜底的原始异常
@@ -141,7 +161,7 @@ public class ExceptionHandlerManager {
      */
     private HttpResult errorHandleResult(Throwable throwable) {
         log.error("Server error", throwable);
-        return HttpResult.err(ExceptionMessageHelper.errorMessage(throwable));
+        return HttpResult.err(ExceptionMessageHelper.errorMessage(throwable, showExceptionStack));
     }
 
     /**

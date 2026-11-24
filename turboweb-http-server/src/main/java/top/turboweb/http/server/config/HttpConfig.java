@@ -9,7 +9,7 @@ import java.util.Objects;
 
 /**
  * http请求应用配置类（不可变），只包含与http请求应用相关的纯参数配置：
- * 请求串行化开关、请求日志开关、缺省字符集、session回收参数与http调度器限流参数。
+ * 请求串行化开关、请求日志开关、错误页堆栈回显开关、缺省字符集、session回收参数与http调度器限流参数。
  * <p>
  * 协议编解码、线程、连接数等服务器层配置见 {@link ServerConfig}；
  * 中间件、session管理器等组件对象不属于配置，由 HttpServerRuntime 的建造者持有。
@@ -38,6 +38,11 @@ public final class HttpConfig {
      * 是否显示请求日志
      */
     private final boolean showRequestLog;
+
+    /**
+     * 500 错误页是否回显完整异常栈
+     */
+    private final boolean showExceptionStack;
 
     /**
      * session检查时间间隔
@@ -83,6 +88,7 @@ public final class HttpConfig {
     private HttpConfig(Builder builder) {
         this.maxInFlightResponses = builder.maxInFlightResponses;
         this.showRequestLog = builder.showRequestLog;
+        this.showExceptionStack = builder.showExceptionStack;
         this.sessionCheckTime = builder.sessionCheckTime;
         this.sessionMaxNotUseTime = builder.sessionMaxNotUseTime;
         this.sessionCheckThreshold = builder.sessionCheckThreshold;
@@ -106,6 +112,10 @@ public final class HttpConfig {
 
     public boolean isShowRequestLog() {
         return showRequestLog;
+    }
+
+    public boolean isShowExceptionStack() {
+        return showExceptionStack;
     }
 
     public long getSessionCheckTime() {
@@ -150,6 +160,8 @@ public final class HttpConfig {
 
         private boolean showRequestLog = true;
 
+        private boolean showExceptionStack = false;
+
         private long sessionCheckTime = 300000;
 
         private long sessionMaxNotUseTime = 1800000;
@@ -189,6 +201,17 @@ public final class HttpConfig {
          */
         public Builder showRequestLog(boolean showRequestLog) {
             this.showRequestLog = showRequestLog;
+            return this;
+        }
+
+        /**
+         * 是否在 500 错误页回显完整异常栈，默认关闭；
+         * 关闭时只回显异常类型与异常消息，开启后附带完整栈与 Caused by 链
+         *
+         * @param showExceptionStack true回显
+         */
+        public Builder showExceptionStack(boolean showExceptionStack) {
+            this.showExceptionStack = showExceptionStack;
             return this;
         }
 
