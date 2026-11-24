@@ -207,14 +207,18 @@ public class RestHttpClient {
 
     /**
      * 拼接请求目标：无 baseUrl 时路径原样返回（须为绝对地址，由引擎校验）；
-     * 有 baseUrl 时按前导斜杠补齐拼接。
+     * 有 baseUrl 时空串与单个斜杠表示无子路径，直接以 baseUrl 发送，
+     * 其余路径按前导斜杠补齐拼接。
      */
     private String resolveUrl(String path) {
         Objects.requireNonNull(path, "path must not be null");
         if (baseUrl.isEmpty()) {
             return path;
         }
-        return path.charAt(0) == '/' ? baseUrl + path : baseUrl + '/' + path;
+        if (path.isEmpty() || "/".equals(path)) {
+            return baseUrl;
+        }
+        return path.startsWith("/") ? baseUrl + path : baseUrl + '/' + path;
     }
 
     /**

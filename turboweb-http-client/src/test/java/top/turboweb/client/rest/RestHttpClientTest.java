@@ -450,6 +450,53 @@ class RestHttpClientTest {
     }
 
     @Test
+    @DisplayName("空串路径表示无子路径，直接以 baseUrl 发送")
+    void emptyPathUsesBaseUrl() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = RestHttpClient.builder().engine(engine).baseUrl("http://example.com/api/").build();
+
+        client.get("");
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("http://example.com/api", engine.lastRequest.requestLine().target().raw());
+    }
+
+    @Test
+    @DisplayName("单个斜杠路径表示无子路径，直接以 baseUrl 发送")
+    void rootSlashPathUsesBaseUrl() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = RestHttpClient.builder().engine(engine).baseUrl("http://example.com/api/").build();
+
+        client.get("/");
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("http://example.com/api", engine.lastRequest.requestLine().target().raw());
+    }
+
+    @Test
+    @DisplayName("未配置 baseUrl 时空串路径原样透传由引擎校验")
+    void emptyPathWithoutBaseUrlPassedThrough() {
+        CapturingEngine engine = new CapturingEngine();
+        RestHttpClient client = RestHttpClient.builder().engine(engine).build();
+
+        client.get("");
+
+        assertNotNull(engine.lastRequest);
+        assertEquals("", engine.lastRequest.requestLine().target().raw());
+    }
+
+    @Test
+    @DisplayName("配置 baseUrl 时 path 为 null 仍拒绝")
+    void nullPathRejectedWithBaseUrl() {
+        RestHttpClient client = RestHttpClient.builder()
+                .engine(new CapturingEngine())
+                .baseUrl("http://example.com/api")
+                .build();
+
+        assertThrows(NullPointerException.class, () -> client.get(null));
+    }
+
+    @Test
     @DisplayName("baseUrl 拼接后选项查询参数仍并入目标")
     void baseUrlJoinedThenOptionsParamsMerged() {
         CapturingEngine engine = new CapturingEngine();
