@@ -14,6 +14,13 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
  * 二进制帧、ping帧、pong帧的可读字节各拷贝为一份字节数组。帧对象不向子类暴露，拷贝出的内容
  * 与帧的生命周期无关，可跨回调留存；帧的引用计数由调用方管理，本类与子类均不释放帧。
  * </p>
+ * <p>
+ * 线程与顺序语义：{@link #onOpen} 与 {@link #onClose} 在连接所属的事件循环线程上同步执行，同一连接
+ * 的两者固定为同一线程，子类不得在其中阻塞；{@link #onText}、{@link #onBinary}、{@link #onPing}、
+ * {@link #onPong} 经微任务执行器执行，同一会话按到达顺序逐个回调，不同会话之间互不阻塞。
+ * {@link #onOpen} 与 {@link #onClose} 成对回调，握手完成前即断开的连接两者都不回调；{@link #onOpen}
+ * 先于该会话的任何消息回调完成，{@link #onClose} 则可能与一个在途的消息回调并发，且不等待在途消息结束。
+ * </p>
  */
 public abstract class WebSocketHandler implements UnSafeWebSocketHandler {
 

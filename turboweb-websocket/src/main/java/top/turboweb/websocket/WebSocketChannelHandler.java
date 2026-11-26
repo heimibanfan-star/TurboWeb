@@ -16,15 +16,15 @@ import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import java.util.Objects;
 
 /**
- * 处理websocket的handler，入站帧经会话级串行队列交给注入的微任务执行器异步执行。
+ * 处理websocket的handler，入站帧经会话级调度器交给注入的微任务执行器异步执行。
  * <p>
  * 同一会话的帧按到达顺序逐个执行，同一时刻至多一个帧的处理在途；不同会话之间互不阻塞。
- * 连接关闭回调排在已提交的消息之后执行，不与在途消息并发；串行队列或执行器不再受理时，
- * 关闭回调改在提交线程直接执行，不丢弃。
+ * 调度器在握手完成时与会话一并创建并挂载到channel附件，连接关闭时关闭并摘除；关闭丢弃
+ * 尚未开始处理的挂起帧，已交给执行器的在途帧照常执行完毕，关闭回调不与在途消息做顺序编排。
  * </p>
  * <p>
- * 构造期传入 {@link MicroTaskExecutor}：入站帧在提交前自持引用，任务执行完毕与任务未执行
- * 两种收尾分别由任务体与拒绝回调归还该引用；任务未执行（执行器拒绝受理）即丢弃该帧。
+ * 构造期传入 {@link MicroTaskExecutor}：入站帧经调度器自持引用，任务执行完毕与任务未受理
+ * 两种收尾分别由任务体与收尾回调归还该引用；任务未受理（执行器拒绝受理）即丢弃该帧。
  * 执行器的选型（非受限虚拟线程或工作窃取）与其生命周期回收
  * 归装配方管理，本handler不建线程池也不关闭执行器。
  * </p>
@@ -37,9 +37,10 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
      */
     private static final AttributeKey<WebSocketSession> SESSION_KEY = AttributeKey.valueOf("top.turboweb.websocket.session");
     /**
-     * 会话级串行队列挂载在channel附件上的键：一个channel对应一个队列，随channel自然回收
+     * 会话级调度器挂载在channel附件上的键：一个channel对应一个调度器，握手完成时与会话一并挂载
      */
-    private static final AttributeKey<SerialQueue> QUEUE_KEY = AttributeKey.valueOf("top.turboweb.websocket.serialQueue");
+    private static final AttributeKey<SessionWorkScheduler> SCHEDULER_KEY =
+            AttributeKey.valueOf("top.turboweb.websocket.sessionWorkScheduler");
     private final WebSocketHandler webSocketHandler;
     /**
      * 消息处理微任务执行器：由装配方创建并注入，入站帧的处理任务经其submit执行
@@ -53,19 +54,14 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
 
     @Override
     protected void channelRead0(ChannelHandlerContext channelHandlerContext, WebSocketFrame webSocketFrame) throws Exception {
-        WebSocketSession webSocketSession = getWebSocketSession(channelHandlerContext);
-        SerialQueue serialQueue = getSerialQueue(channelHandlerContext);
-        // 使用前自持引用，防止被当前处理器给释放内存；任务执行完毕与拒绝受理两路收尾统一归还
-        webSocketFrame.retain();
-        serialQueue.execute(
-                () -> {
-                    try {
-                        dispatch(webSocketSession, webSocketFrame);
-                    } finally {
-                        webSocketFrame.release();
-                    }
-                },
-                webSocketFrame::release);
+        // 调度器与会话在握手完成时一并挂载，入站帧到达时必已存在
+        SessionWorkScheduler scheduler = channelHandlerContext.channel().attr(SCHEDULER_KEY).get();
+        if (scheduler == null) {
+            // 握手尚未完成：关闭管道并拒绝处理
+            channelHandlerContext.channel().close();
+            throw new WebSocketException("websocket session does not exist");
+        }
+        scheduler.schedule(webSocketFrame);
     }
 
     /**
@@ -86,54 +82,19 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
         }
     }
 
-    /**
-     * 获取websocket的session
-     *
-     * @param ctx 管道上下文
-     */
-    private WebSocketSession getWebSocketSession(ChannelHandlerContext ctx) {
-        // 获取挂载在channel附件上的session
-        WebSocketSession webSocketSession = ctx.channel().attr(SESSION_KEY).get();
-        if (webSocketSession == null) {
-            // 关闭管道
-            ctx.channel().close();
-            // 会话尚未建立
-            throw new WebSocketException("websocket session does not exist");
-        }
-        return webSocketSession;
-    }
-
-    /**
-     * 获取会话的串行队列，不存在时创建并挂载到channel附件上。
-     *
-     * @param ctx 管道上下文
-     */
-    private SerialQueue getSerialQueue(ChannelHandlerContext ctx) {
-        Channel channel = ctx.channel();
-        SerialQueue serialQueue = channel.attr(QUEUE_KEY).get();
-        if (serialQueue != null) {
-            return serialQueue;
-        }
-        SerialQueue created = new SerialQueue(microTaskExecutor);
-        serialQueue = channel.attr(QUEUE_KEY).setIfAbsent(created);
-        return serialQueue == null ? created : serialQueue;
-    }
-
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         try {
-            // 摘除挂载在channel附件上的session与串行队列（仅为避免后续误读，附件本身随channel回收）
+            // 摘除挂载在channel附件上的session与调度器（仅为避免后续误读，附件本身随channel回收）
             WebSocketSession webSocketSession = ctx.channel().attr(SESSION_KEY).getAndSet(null);
-            SerialQueue serialQueue = ctx.channel().attr(QUEUE_KEY).getAndSet(null);
-            if (serialQueue == null) {
-                // 握手完成前即断开：无队列可排队，直接回调
+            SessionWorkScheduler scheduler = ctx.channel().attr(SCHEDULER_KEY).getAndSet(null);
+            if (scheduler != null) {
+                // 丢弃尚未开始处理的挂起帧并归还引用；在途帧由执行器执行完毕，本方法不等待
+                scheduler.close();
+            }
+            if (webSocketSession != null) {
+                // 握手完成前即断开的连接没有会话，不回调关闭，与open保持成对
                 webSocketHandler.onClose(webSocketSession);
-            } else {
-                // 关闭回调排在已提交的消息之后，保证不与在途消息并发；队列或执行器不再受理时
-                // 改在提交线程直接执行，关闭回调不丢弃。任务体与拒绝分支互斥，每次提交只执行其一
-                Runnable closeCallback = () -> webSocketHandler.onClose(webSocketSession);
-                serialQueue.execute(closeCallback, closeCallback);
-                serialQueue.close();
             }
         } finally {
             ctx.fireChannelInactive();
@@ -141,16 +102,20 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
     }
 
     /**
-     * 通知websocket握手完成
+     * 通知websocket握手完成：创建会话与会话级调度器并挂载到channel附件，随后回调open。
      *
      * @param ctx               管道上下文
      * @param handshakeComplete 握手完成事件，携带握手请求的uri与请求头
      */
     public void noticeFinishShakeHand(ChannelHandlerContext ctx, WebSocketServerProtocolHandler.HandshakeComplete handshakeComplete) {
-        // 以握手请求的uri与请求头创建websocket的会话，挂载到channel附件上
+        // 以握手请求的uri与请求头创建websocket的会话，调度器与之一并挂载到channel附件上
+        Channel channel = ctx.channel();
         WebSocketSession webSocketSession = new StandardWebSocketSession(
-                ctx.channel(), handshakeComplete.requestUri(), handshakeComplete.requestHeaders());
-        ctx.channel().attr(SESSION_KEY).set(webSocketSession);
+                channel, handshakeComplete.requestUri(), handshakeComplete.requestHeaders());
+        SessionWorkScheduler scheduler = new SessionWorkScheduler(microTaskExecutor,
+                frame -> dispatch(webSocketSession, frame));
+        channel.attr(SESSION_KEY).set(webSocketSession);
+        channel.attr(SCHEDULER_KEY).set(scheduler);
         // 调用open方法
         webSocketHandler.onOpen(webSocketSession);
     }
