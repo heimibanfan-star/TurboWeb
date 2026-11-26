@@ -1,5 +1,6 @@
 package top.turboweb.websocket;
 
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -10,29 +11,35 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.util.AttributeKey;
-import io.netty.util.internal.logging.InternalLogger;
-import io.netty.util.internal.logging.InternalLoggerFactory;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 
 import java.util.Objects;
 
 /**
- * 处理websocket的handler，消息回调经注入的微任务执行器异步执行。
+ * 处理websocket的handler，入站帧经会话级串行队列交给注入的微任务执行器异步执行。
  * <p>
- * 构造期传入 {@link MicroTaskExecutor}：入站帧在提交前自持引用，任务执行完毕与任务未受理
- * 两种收尾均由收尾回调统一归还该引用；任务未受理（执行器拒绝受理）时记录消息丢弃日志，
- * 拒绝异常照常向pipeline抛出。执行器的选型（非受限虚拟线程或工作窃取）与其生命周期回收
+ * 同一会话的帧按到达顺序逐个执行，同一时刻至多一个帧的处理在途；不同会话之间互不阻塞。
+ * 连接关闭回调排在已提交的消息之后执行，不与在途消息并发；串行队列或执行器不再受理时，
+ * 关闭回调改在提交线程直接执行，不丢弃。
+ * </p>
+ * <p>
+ * 构造期传入 {@link MicroTaskExecutor}：入站帧在提交前自持引用，任务执行完毕与任务未执行
+ * 两种收尾分别由任务体与拒绝回调归还该引用；任务未执行（执行器拒绝受理）即丢弃该帧。
+ * 执行器的选型（非受限虚拟线程或工作窃取）与其生命周期回收
  * 归装配方管理，本handler不建线程池也不关闭执行器。
  * </p>
  */
 @ChannelHandler.Sharable
 public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSocketFrame> {
 
-    private static final InternalLogger log = InternalLoggerFactory.getInstance(WebSocketChannelHandler.class);
     /**
      * 会话挂载在channel附件上的键：一个channel对应一个会话，握手完成时挂载，随channel自然回收
      */
     private static final AttributeKey<WebSocketSession> SESSION_KEY = AttributeKey.valueOf("top.turboweb.websocket.session");
+    /**
+     * 会话级串行队列挂载在channel附件上的键：一个channel对应一个队列，随channel自然回收
+     */
+    private static final AttributeKey<SerialQueue> QUEUE_KEY = AttributeKey.valueOf("top.turboweb.websocket.serialQueue");
     private final WebSocketHandler webSocketHandler;
     /**
      * 消息处理微任务执行器：由装配方创建并注入，入站帧的处理任务经其submit执行
@@ -47,20 +54,18 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
     @Override
     protected void channelRead0(ChannelHandlerContext channelHandlerContext, WebSocketFrame webSocketFrame) throws Exception {
         WebSocketSession webSocketSession = getWebSocketSession(channelHandlerContext);
-        // 使用前自持引用，防止被当前处理器给释放内存；任务收尾时统一归还
+        SerialQueue serialQueue = getSerialQueue(channelHandlerContext);
+        // 使用前自持引用，防止被当前处理器给释放内存；任务执行完毕与拒绝受理两路收尾统一归还
         webSocketFrame.retain();
-        microTaskExecutor.submit(
-                () -> dispatch(webSocketSession, webSocketFrame),
-                signal -> {
+        serialQueue.execute(
+                () -> {
                     try {
-                        if (signal.finallyType() == MicroTaskExecutor.FinallyType.NOT_ACCEPT) {
-                            log.warn("websocket message discarded: micro task executor did not accept the submission");
-                        }
+                        dispatch(webSocketSession, webSocketFrame);
                     } finally {
-                        // 执行完毕与未受理两路收尾统一归还本处自持的引用
                         webSocketFrame.release();
                     }
-                });
+                },
+                webSocketFrame::release);
     }
 
     /**
@@ -98,13 +103,38 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
         return webSocketSession;
     }
 
+    /**
+     * 获取会话的串行队列，不存在时创建并挂载到channel附件上。
+     *
+     * @param ctx 管道上下文
+     */
+    private SerialQueue getSerialQueue(ChannelHandlerContext ctx) {
+        Channel channel = ctx.channel();
+        SerialQueue serialQueue = channel.attr(QUEUE_KEY).get();
+        if (serialQueue != null) {
+            return serialQueue;
+        }
+        SerialQueue created = new SerialQueue(microTaskExecutor);
+        serialQueue = channel.attr(QUEUE_KEY).setIfAbsent(created);
+        return serialQueue == null ? created : serialQueue;
+    }
+
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         try {
-            // 摘除挂载在channel附件上的session（仅为避免后续误读，附件本身随channel回收）
+            // 摘除挂载在channel附件上的session与串行队列（仅为避免后续误读，附件本身随channel回收）
             WebSocketSession webSocketSession = ctx.channel().attr(SESSION_KEY).getAndSet(null);
-            // 调用close方法
-            webSocketHandler.onClose(webSocketSession);
+            SerialQueue serialQueue = ctx.channel().attr(QUEUE_KEY).getAndSet(null);
+            if (serialQueue == null) {
+                // 握手完成前即断开：无队列可排队，直接回调
+                webSocketHandler.onClose(webSocketSession);
+            } else {
+                // 关闭回调排在已提交的消息之后，保证不与在途消息并发；队列或执行器不再受理时
+                // 改在提交线程直接执行，关闭回调不丢弃。任务体与拒绝分支互斥，每次提交只执行其一
+                Runnable closeCallback = () -> webSocketHandler.onClose(webSocketSession);
+                serialQueue.execute(closeCallback, closeCallback);
+                serialQueue.close();
+            }
         } finally {
             ctx.fireChannelInactive();
         }

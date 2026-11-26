@@ -17,6 +17,9 @@ final class RecordingWebSocketHandler extends WebSocketHandler {
     /** 最近一次回调收到的会话 */
     WebSocketSession lastSession;
 
+    /** 最近一次关闭回调所在的线程 */
+    Thread lastCloseThread;
+
     /** 置为 true 时文本回调抛出异常，用于核对异常传播与帧归还 */
     boolean failOnText;
 
@@ -61,5 +64,6 @@ final class RecordingWebSocketHandler extends WebSocketHandler {
     public void onClose(WebSocketSession session) {
         events.add("close");
         lastSession = session;
+        lastCloseThread = Thread.currentThread();
     }
 }

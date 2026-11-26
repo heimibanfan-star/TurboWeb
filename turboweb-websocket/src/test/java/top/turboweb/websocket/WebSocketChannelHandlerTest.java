@@ -18,12 +18,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -38,6 +41,10 @@ class WebSocketChannelHandlerTest {
     /** 与主码一致的会话附件键（同名 AttributeKey 全局唯一） */
     private static final AttributeKey<WebSocketSession> SESSION_KEY =
             AttributeKey.valueOf("top.turboweb.websocket.session");
+
+    /** 与主码一致的会话串行队列附件键（同名 AttributeKey 全局唯一） */
+    private static final AttributeKey<SerialQueue> QUEUE_KEY =
+            AttributeKey.valueOf("top.turboweb.websocket.serialQueue");
 
     private RecordingWebSocketHandler business;
 
@@ -189,6 +196,109 @@ class WebSocketChannelHandlerTest {
         assertSame(session, business.lastSession);
         assertNull(channel.attr(SESSION_KEY).get(), "关闭后会话附件必须摘除");
         assertTrue(downstreamInactive.get(), "连接关闭事件必须继续向后传递");
+    }
+
+    @Test
+    void sameSessionFramesSubmitOneAtATime() {
+        ManualMicroTaskExecutor manual = new ManualMicroTaskExecutor();
+        WebSocketChannelHandler manualHandler = new WebSocketChannelHandler(business, manual);
+        EmbeddedChannel manualChannel = new EmbeddedChannel(manualHandler);
+        try {
+            manualChannel.attr(SESSION_KEY).set(session);
+
+            manualChannel.writeInbound(new TextWebSocketFrame("first"));
+            manualChannel.writeInbound(new TextWebSocketFrame("second"));
+
+            assertEquals(1, manual.pendingTasks(), "第二帧必须等待第一帧完成，不得并发提交");
+            manual.runNext();
+            assertEquals(List.of("text"), business.events);
+            manual.runNext();
+
+            assertEquals(List.of("text", "text"), business.events);
+            assertEquals(List.of("first", "second"), business.payloads);
+        } finally {
+            manualChannel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void closeCallbackRunsAfterPendingMessages() {
+        ManualMicroTaskExecutor manual = new ManualMicroTaskExecutor();
+        WebSocketChannelHandler manualHandler = new WebSocketChannelHandler(business, manual);
+        EmbeddedChannel manualChannel = new EmbeddedChannel(manualHandler);
+        try {
+            manualChannel.attr(SESSION_KEY).set(session);
+            TextWebSocketFrame frame = new TextWebSocketFrame("hello");
+
+            manualChannel.writeInbound(frame);
+            manualChannel.close();
+
+            assertTrue(business.events.isEmpty(), "在途消息未完成前关闭回调必须排队等待");
+            manual.runNext();
+            manual.runNext();
+
+            assertEquals(List.of("text", "close"), business.events);
+            assertSame(session, business.lastSession);
+            assertEquals(0, frame.refCnt(), "排队期间自持的帧引用在任务完成后归还");
+        } finally {
+            manualChannel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void closeCallbackStillRunsOnceOnSubmittingThreadWhenExecutorRejects() {
+        attachSession();
+        channel.writeInbound(new TextWebSocketFrame("hello"));
+        executor.accept = false;
+
+        channel.close();
+
+        assertEquals(List.of("text", "close"), business.events, "执行器拒绝受理时关闭回调仍须执行且仅一次");
+        assertSame(session, business.lastSession, "关闭回调仍收到本会话");
+        assertSame(Thread.currentThread(), business.lastCloseThread, "拒绝受理的关闭回调应在提交线程执行");
+    }
+
+    @Test
+    void closeCallbackRunsAfterPendingMessagesEvenWhenAdvanceIsRejected() {
+        ManualMicroTaskExecutor manual = new ManualMicroTaskExecutor();
+        WebSocketChannelHandler manualHandler = new WebSocketChannelHandler(business, manual);
+        EmbeddedChannel manualChannel = new EmbeddedChannel(manualHandler);
+        try {
+            manualChannel.attr(SESSION_KEY).set(session);
+            manualChannel.writeInbound(new TextWebSocketFrame("hello"));
+            manual.accept = false;
+            manualChannel.close();
+
+            assertTrue(business.events.isEmpty(), "在途消息未完成前关闭回调必须排队等待");
+            manual.runNext();
+
+            assertEquals(List.of("text", "close"), business.events, "推进队列时提交被拒，关闭回调仍须执行且仅一次");
+            assertSame(session, business.lastSession);
+        } finally {
+            manualChannel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void channelInactiveClosesSerialQueue() throws Exception {
+        ManualMicroTaskExecutor manual = new ManualMicroTaskExecutor();
+        WebSocketChannelHandler manualHandler = new WebSocketChannelHandler(business, manual);
+        EmbeddedChannel manualChannel = new EmbeddedChannel(manualHandler);
+        try {
+            manualChannel.attr(SESSION_KEY).set(session);
+            manualChannel.writeInbound(new TextWebSocketFrame("hello"));
+            SerialQueue queue = manualChannel.attr(QUEUE_KEY).get();
+            assertNotNull(queue, "入站帧必须建立会话串行队列");
+
+            manualChannel.close();
+
+            CountDownLatch rejected = new CountDownLatch(1);
+            queue.execute(() -> {}, rejected::countDown);
+
+            assertTrue(rejected.await(3, TimeUnit.SECONDS), "连接关闭后队列必须拒绝新提交");
+        } finally {
+            manualChannel.finishAndReleaseAll();
+        }
     }
 
     @Test
