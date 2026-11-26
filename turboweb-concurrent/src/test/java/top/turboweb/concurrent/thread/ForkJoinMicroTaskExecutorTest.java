@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -28,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link ForkJoinMicroTaskExecutor} 的工厂语义与提交契约。
  * <p>共享实例为双重检查锁懒加载单例，并行度取默认值（CPU 核心数减一）；隔离实例每次新建独立池，
  * 并行度与工作线程名前缀按给定值。提交任务在工作线程执行，结束后以执行完毕情形收尾一次；
- * 任务未获受理、任务未启动时以未受理情形收尾一次，异常或错误原样抛给提交方。
+ * 任务未获受理、任务未启动时以未受理情形收尾一次，池已终止的可预期拒绝不再抛出异常，
+ * 受理阶段的异常或错误则在收尾后原样抛给提交方。
  * 验证靠任务体内自取线程名与闩/计数取证。</p>
  */
 @Timeout(value = 20, unit = TimeUnit.SECONDS)
@@ -195,8 +195,8 @@ class ForkJoinMicroTaskExecutorTest {
     }
 
     @Test
-    @DisplayName("任务池终止后提交：任务未启动，以未受理情形收尾且拒绝异常原样抛出")
-    void submitAfterPoolTerminationFinishesWithNotAcceptedAndRethrows() throws Exception {
+    @DisplayName("任务池终止后提交：任务未启动，以未受理情形收尾且不抛出异常")
+    void submitAfterPoolTerminationFinishesWithNotAcceptedWithoutThrowing() throws Exception {
         ForkJoinMicroTaskExecutor executor = ForkJoinMicroTaskExecutor.ofIsolated("iso-reject", 2);
         ForkJoinPool pool = poolOf(executor);
         pool.shutdownNow();
@@ -205,11 +205,10 @@ class ForkJoinMicroTaskExecutorTest {
         CountDownLatch taskRan = new CountDownLatch(1);
         List<FinallyType> finishes = new CopyOnWriteArrayList<>();
         AtomicReference<FinallySignal> unstarted = new AtomicReference<>();
-        assertThrows(RejectedExecutionException.class,
-                () -> executor.submit(taskRan::countDown, signal -> {
-                    unstarted.set(signal);
-                    finishes.add(signal.finallyType());
-                }));
+        assertDoesNotThrow(() -> executor.submit(taskRan::countDown, signal -> {
+            unstarted.set(signal);
+            finishes.add(signal.finallyType());
+        }), "池已终止属于可预期拒绝，不得向提交方抛出异常");
 
         assertEquals(1, taskRan.getCount(), "已终止池的提交不应执行任务");
         assertEquals(List.of(FinallyType.NOT_ACCEPT), finishes, "任务未启动，以未受理情形收尾一次");
@@ -218,24 +217,30 @@ class ForkJoinMicroTaskExecutorTest {
     }
 
     @Test
-    @DisplayName("未受理收尾回调自身抛异常：拒绝异常原样传播不被顶掉，回调恰好一次")
-    void notAcceptedCallbackFailureDoesNotMaskRejection() throws Exception {
+    @DisplayName("受理阶段抛出运行时异常且收尾回调自身抛异常：原异常原样传播不被顶掉，回调恰好一次")
+    void acceptanceFailureSurvivesThrowingCallback() {
         ForkJoinMicroTaskExecutor executor = ForkJoinMicroTaskExecutor.ofIsolated("iso-callback-throw", 1);
-        ForkJoinPool pool = poolOf(executor);
-        pool.shutdownNow();
-        assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS), "任务池应终止");
+        IllegalStateException boom = new IllegalStateException("accept boom");
+        replacePool(executor, new ForkJoinPool() {
+            @Override
+            public void execute(Runnable task) {
+                throw boom;
+            }
+        });
 
         AtomicInteger calls = new AtomicInteger();
-        assertThrows(RejectedExecutionException.class, () -> executor.submit(() -> { }, signal -> {
-            calls.incrementAndGet();
-            throw new IllegalStateException("callback boom");
-        }), "收尾回调自身抛出的异常不得顶掉本应传播的拒绝异常");
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> executor.submit(() -> { }, signal -> {
+                    calls.incrementAndGet();
+                    throw new IllegalStateException("callback boom");
+                }), "受理阶段的异常应继续向提交方抛出");
+        assertSame(boom, thrown, "收尾回调自身抛出的异常不得顶掉本应传播的受理异常");
         assertEquals(1, calls.get(), "收尾回调必须恰好一次");
     }
 
     @Test
-    @DisplayName("close 关闭隔离任务池：池终止，后续提交以未受理情形收尾并抛出拒绝异常，重复关闭为空操作")
-    void closeTerminatesPoolAndRejectsLaterSubmissions() throws Exception {
+    @DisplayName("close 关闭隔离任务池：池终止，后续提交以未受理情形收尾且不抛出异常，重复关闭为空操作")
+    void closeTerminatesPoolAndRejectsLaterSubmissionsSilently() throws Exception {
         ForkJoinMicroTaskExecutor executor = ForkJoinMicroTaskExecutor.ofIsolated("iso-close", 1);
         CountDownLatch done = new CountDownLatch(1);
         executor.submit(done::countDown, type -> {
@@ -249,12 +254,11 @@ class ForkJoinMicroTaskExecutorTest {
 
         List<FinallyType> finishes = new CopyOnWriteArrayList<>();
         AtomicReference<FinallySignal> unstarted = new AtomicReference<>();
-        assertThrows(RejectedExecutionException.class,
-                () -> executor.submit(() -> {
-                }, signal -> {
-                    unstarted.set(signal);
-                    finishes.add(signal.finallyType());
-                }));
+        assertDoesNotThrow(() -> executor.submit(() -> {
+        }, signal -> {
+            unstarted.set(signal);
+            finishes.add(signal.finallyType());
+        }), "close 后的提交属于可预期拒绝，不得向提交方抛出异常");
         assertEquals(List.of(FinallyType.NOT_ACCEPT), finishes, "close 后的提交以未受理情形收尾一次");
         assertEquals(FinallySignal.CallbackThread.SUBMITTER, unstarted.get().callbackThread(),
                 "拒绝受理的收尾应发生在提交线程");
@@ -279,6 +283,26 @@ class ForkJoinMicroTaskExecutorTest {
                 () -> executor.submit(() -> {
                 }, signal -> finishes.add(signal.finallyType())));
         assertSame(boom, thrown, "受理阶段错误应原样抛给提交方");
+        assertEquals(List.of(FinallyType.NOT_ACCEPT), finishes, "任务未启动，以未受理情形收尾一次");
+    }
+
+    @Test
+    @DisplayName("受理阶段抛出运行时异常：任务未启动，以未受理情形收尾且异常原样抛给提交方")
+    void acceptanceRuntimeExceptionFinishesWithNotAcceptedAndRethrows() {
+        ForkJoinMicroTaskExecutor executor = ForkJoinMicroTaskExecutor.ofIsolated("iso-accept-fail", 1);
+        IllegalArgumentException boom = new IllegalArgumentException("accept-fail");
+        replacePool(executor, new ForkJoinPool() {
+            @Override
+            public void execute(Runnable task) {
+                throw boom;
+            }
+        });
+
+        List<FinallyType> finishes = new CopyOnWriteArrayList<>();
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> executor.submit(() -> {
+                }, signal -> finishes.add(signal.finallyType())), "受理阶段的运行时异常应继续向提交方抛出");
+        assertSame(boom, thrown, "受理阶段的运行时异常应原样抛给提交方");
         assertEquals(List.of(FinallyType.NOT_ACCEPT), finishes, "任务未启动，以未受理情形收尾一次");
     }
 

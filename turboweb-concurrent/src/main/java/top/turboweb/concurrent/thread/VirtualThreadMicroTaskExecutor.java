@@ -238,7 +238,7 @@ public abstract class VirtualThreadMicroTaskExecutor implements MicroTaskExecuto
     protected Thread startThread(Runnable body, Runnable onStartFailure, FinallyHandler finallyHandler) {
         try {
             return startThread(body);
-        } catch (RuntimeException | Error e) {
+        } catch (Throwable e) {
             try {
                 onStartFailure.run();
             } catch (Throwable compensationFailure) {
