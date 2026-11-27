@@ -60,7 +60,7 @@ SSE 原生集成，无需第三方依赖即可构建推送类应用，底层生�
 - 应用装配入口收敛为 `HttpServerRuntime.builder()`：中间件、内容解析器、JSON 序列化器、异常处理器、会话管理器、CORS 配置与任务卸载执行器都在此注册，服务器启动入口 `BootStrapWebServer` 保持不变；旧的 `HttpRequestApplication` 下线。
 - 模块按域重组：`turboweb-server` 更名 `turboweb-http-server`，HTTP 消息契约拆入 `turboweb-http-core`，服务器运行时契约与资源管理拆入 `turboweb-server-runtime`，`turboweb-common` 下架、能力并入使用方模块。
 - WebSocket 模块重构：处理器基类更名为 `WebSocketHandler`，事件回调统一 Frame 后缀，新增裸帧处理器 `UnSafeWebSocketHandler`，会话不再提供属性挂载入口，异常收敛为 `WebSocketException`。
-- HTTP 客户端完成响应式引擎重构（`ReactiveHttpClientEngine` 与 `RestHttpClient` 门面），移除 httpcore5 依赖；本版本客户端暂不推荐用于生产。
+- HTTP 客户端完成响应式引擎重构（`ReactiveHttpClientEngine` 与 `RestHttpClient` 门面），移除 httpcore5 依赖；引擎与 rest 门面已提供使用文档，声明式代理仍处实验阶段，不推荐生产使用。
 
 ## 本版本特色
 
