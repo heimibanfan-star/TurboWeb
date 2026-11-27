@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link HttpCorsConfig} 的行为锚：建造者产出不可变 CORS 配置的契约——
  * 空建造者产物逐字段等于旧线默认值、配置生效且后写覆盖前写、
  * 产物列表不可修改且免疫外部列表事后变更（防御拷贝）、null 列表与 null 元素拒收、
+ * 方法、请求头与暴露头的非 token 取值在配置期拒收、
  * 通配判定与精确 origin 匹配（null 来源返回 false 不抛）。
  */
 class HttpCorsConfigTest {
@@ -83,6 +84,22 @@ class HttpCorsConfigTest {
         assertThrows(NullPointerException.class, () -> builder.exposedHeaders(null));
         assertThrows(NullPointerException.class, () -> builder.allowedOrigins(Arrays.asList("https://a.com", null)),
                 "null 元素随不可变拷贝一并拒收");
+    }
+
+    @Test
+    void nonTokenValuesRejectedAtConfiguration() {
+        HttpCorsConfig.Builder builder = HttpCorsConfig.builder();
+
+        IllegalArgumentException methods = assertThrows(IllegalArgumentException.class,
+                () -> builder.allowedMethods(List.of("GET", "GE T")), "含空白的取值不是合法 token");
+        assertEquals("allowedMethods contains an invalid token: GE T", methods.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> builder.allowedHeaders(List.of("X-Token\r\nInjected")), "含 CR/LF 的取值不得写入响应头");
+        assertThrows(IllegalArgumentException.class,
+                () -> builder.exposedHeaders(List.of("")), "空取值不是合法 token");
+
+        assertTrue(HttpCorsConfig.builder().allowedMethods(List.of("*")).build().isAnyMethod(),
+                "通配项星号属合法 token，配置期不被拒收");
     }
 
     @Test

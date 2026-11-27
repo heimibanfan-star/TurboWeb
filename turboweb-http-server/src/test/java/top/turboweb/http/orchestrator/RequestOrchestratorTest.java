@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor.FinallyType;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
+import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.connection.SequencedDataChunk;
 import top.turboweb.http.connection.SequencedHttpConnection;
 import top.turboweb.http.context.HttpContext;
@@ -17,7 +18,9 @@ import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.middleware.NoopMiddleware;
 import top.turboweb.http.orchestrator.parser.HttpContentParser;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.writer.MessageWriteHandler;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
+import top.turboweb.http.orchestrator.writer.WriteHandlerSubscribe;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.server.ResourceNames;
 import top.turboweb.http.session.BackHoleSessionManager;
@@ -49,7 +52,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * CORS 来源处理流程的响应头写出契约；以及消费流程契约——
  * 入口参数判空、中间件结果转化写出与请求释放、挂载的响应元信息不回填响应、
  * OPTIONS 预检空 200 不进链、未注册异常落 500 兜底页、路由未匹配落 404 页、
- * 注册处理器返回值透传写出、异常响应同样带 CORS 头、提交被拒写出 429 并释放请求、
+ * 注册处理器返回值透传写出、异常响应同样带 CORS 头、
+ * CORS 头装配失败按无 CORS 头降级写出而不阻断写出、提交被拒写出 429 并释放请求、
  * 会话缺失与线程创建失败同样在异常抛出前释放请求；
  * 另锚请求日志文案的格式化契约——耗时按阈值分毫秒与微秒两档、写出状态措辞。
  */
@@ -441,6 +445,35 @@ class RequestOrchestratorTest {
         assertEquals("hello", new String(readBody(channel), StandardCharsets.UTF_8), "正文为链返回的字符串");
         assertEquals("https://a.com", head.headers().get("Access-Control-Allow-Origin"), "正常响应写出 CORS 头");
         assertEquals(1, request.refCnt(), "写出后编排器归还自持引用，调用方引用仍在");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void corsAssemblyFailureDegradesWithoutBlockingWrite() {
+        WritingProbeHandler handler = new WritingProbeHandler();
+        CorsFailureMessage message = new CorsFailureMessage();
+        RequestOrchestrator orchestrator = RequestOrchestrator.builder()
+                .middleware(new FixedResultMiddleware(message))
+                .resourceManager(testResourceManager(VirtualThreadMicroTaskExecutor.ofUnlimited("t")))
+                .responseMessageWriter(new ResponseMessageWriter(writerResourceManager(), List.of(handler)))
+                .resultToMessageHandler(new ResultToMessageHandler(new JacksonJsonSerializer()))
+                .corsConfig(HttpCorsConfig.builder().build())
+                .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
+                .sessionManagerHolder(() -> new BackHoleSessionManager())
+                .defaultCharset(StandardCharsets.UTF_8)
+                .contentParserManager(contentParserManager())
+                .build();
+        EmbeddedChannel channel = new EmbeddedChannel();
+        FullHttpRequest request = requestWith(HttpMethod.GET, "https://a.com");
+
+        assertDoesNotThrow(() -> orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1)),
+                "CORS 头装配失败不得逃出编排流程");
+
+        assertTrue(handler.wasWritten(), "CORS 装配失败只降级，写出流程照常进入写出处理器");
+        assertNull(message.headers().get("Access-Control-Allow-Origin"),
+                "CORS 装配失败的响应按无 CORS 头降级写出");
+        assertEquals(1, request.refCnt(), "CORS 降级不改变请求引用归还时机");
         request.release();
         drainOutbound(channel);
     }
@@ -1111,6 +1144,49 @@ class RequestOrchestratorTest {
 
         AtomicBoolean invoked() {
             return invoked;
+        }
+    }
+
+    /**
+     * 首次读头即抛错、其后恢复正常的响应消息：用于钉住 CORS 头装配失败只降级不阻断。
+     * 请求不带 Cookie 与会话，CORS 装配是流程中对消息头的首次读取，异常落在此处。
+     */
+    private static final class CorsFailureMessage extends HttpResponseMessage<String> implements WriteHandlerSubscribe {
+
+        private final AtomicInteger headerCalls = new AtomicInteger();
+
+        CorsFailureMessage() {
+            super(StatusLine.OK, "body");
+            super.headers().set("Content-Type", "text/plain");
+        }
+
+        @Override
+        public Headers headers() {
+            if (headerCalls.incrementAndGet() == 1) {
+                throw new IllegalStateException("cors assembly failure");
+            }
+            return super.headers();
+        }
+
+        @Override
+        public Class<? extends MessageWriteHandler> subscriber() {
+            return WritingProbeHandler.class;
+        }
+    }
+
+    /** 写出处理器：只记录被写出并上报成功，供钉住写出流程是否被 CORS 装配失败阻断。 */
+    private static final class WritingProbeHandler implements MessageWriteHandler {
+
+        private final AtomicBoolean written = new AtomicBoolean(false);
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            written.set(true);
+            callback.onFinally(null, CallbackType.FINISHED);
+        }
+
+        boolean wasWritten() {
+            return written.get();
         }
     }
 

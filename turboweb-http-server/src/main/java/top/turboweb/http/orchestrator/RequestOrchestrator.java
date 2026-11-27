@@ -164,7 +164,8 @@ public class RequestOrchestrator {
      * 再执行中间件链并把结果经结果转化链转化为响应消息，
      * 链执行或转化过程中抛出的异常交由 {@link ExceptionHandlerManager#handle(Throwable)}
      * 产出处理结果后再转化；正常与异常响应消息统一经 CORS 来源处理写出 CORS 头后交
-     * {@link ResponseMessageWriter#write} 写出。请求引用由本入口使用前 retain 自持、
+     * {@link ResponseMessageWriter#write} 写出；CORS 头装配同步抛出时只记日志，
+     * 响应按无 CORS 头降级写出，不阻断写出。请求引用由本入口使用前 retain 自持、
      * 链执行期间保持有效，在响应写出后的收尾处统一归还这一份，预检、正常与异常路径
      * 共用同一归还点；调用方的引用不受影响，由调用方自行归还。请求方法、URI 与来源头
      * 在流程入口快照，链执行后写 CORS 头与请求日志只读快照。
@@ -211,7 +212,12 @@ public class RequestOrchestrator {
                 message = resultToMessageHandler.convert(handled, defaultCharset);
             }
         }
-        handleCorsHeaders(origin, message);
+        try {
+            handleCorsHeaders(origin, message);
+        } catch (Throwable corsFailure) {
+            // CORS 头装配失败不阻断写出：配置问题只记账，响应按无 CORS 头降级写出
+            log.warn("CORS header assembly failed, response written without CORS headers", corsFailure);
+        }
         writeMessage(method, uri, HttpMethod.HEAD == request.method(), startTime, connectSession, message);
     }
 

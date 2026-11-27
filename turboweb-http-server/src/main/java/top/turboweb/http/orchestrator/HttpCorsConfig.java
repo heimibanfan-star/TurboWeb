@@ -2,6 +2,7 @@ package top.turboweb.http.orchestrator;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * 跨域（CORS）不可变配置：集中持有允许的来源、方法、请求头、可暴露响应头、
@@ -109,10 +110,14 @@ public class HttpCorsConfig {
     /**
      * {@link HttpCorsConfig} 的建造者：每个属性一个流式配置方法，
      * 重复配置以最后一次为准，未配置者取默认值；
-     * 列表属性在配置时即转不可变拷贝（同时拒收 null 列表与 null 元素），
-     * 与调用方传入的列表隔离。{@link #build()} 可多次调用，产物互不影响。
+     * 列表属性在配置时即转不可变拷贝（同时拒收 null 列表与 null 元素；
+     * 方法、请求头与暴露头另拒收非 token 取值），与调用方传入的列表隔离。
+     * {@link #build()} 可多次调用，产物互不影响。
      */
     public static class Builder {
+
+        /** 方法名与头名的合法形态：RFC 9110 token 字符集，含通配项星号。 */
+        private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+\\-.^_`|~0-9A-Za-z]+");
 
         private List<String> allowedOrigins = List.of(WILDCARD);
         private List<String> allowedMethods = List.of("GET", "POST", "PUT", "DELETE");
@@ -127,21 +132,36 @@ public class HttpCorsConfig {
             return this;
         }
 
-        /** 设置允许的跨域请求方法。 */
+        /**
+         * 设置允许的跨域请求方法：取值须为合法 token，非法取值在配置期即拒收。
+         *
+         * @param allowedMethods 方法名列表，不能为 null
+         * @throws IllegalArgumentException 列表含非 token 取值
+         */
         public Builder allowedMethods(List<String> allowedMethods) {
-            this.allowedMethods = List.copyOf(Objects.requireNonNull(allowedMethods, "allowedMethods must not be null"));
+            this.allowedMethods = copyOfTokens(allowedMethods, "allowedMethods");
             return this;
         }
 
-        /** 设置允许的请求头。 */
+        /**
+         * 设置允许的请求头：取值须为合法 token，非法取值在配置期即拒收。
+         *
+         * @param allowedHeaders 请求头名列表，不能为 null
+         * @throws IllegalArgumentException 列表含非 token 取值
+         */
         public Builder allowedHeaders(List<String> allowedHeaders) {
-            this.allowedHeaders = List.copyOf(Objects.requireNonNull(allowedHeaders, "allowedHeaders must not be null"));
+            this.allowedHeaders = copyOfTokens(allowedHeaders, "allowedHeaders");
             return this;
         }
 
-        /** 设置可暴露的响应头。 */
+        /**
+         * 设置可暴露的响应头：取值须为合法 token，非法取值在配置期即拒收。
+         *
+         * @param exposedHeaders 响应头名列表，不能为 null
+         * @throws IllegalArgumentException 列表含非 token 取值
+         */
         public Builder exposedHeaders(List<String> exposedHeaders) {
-            this.exposedHeaders = List.copyOf(Objects.requireNonNull(exposedHeaders, "exposedHeaders must not be null"));
+            this.exposedHeaders = copyOfTokens(exposedHeaders, "exposedHeaders");
             return this;
         }
 
@@ -155,6 +175,25 @@ public class HttpCorsConfig {
         public Builder maxAge(int maxAge) {
             this.maxAge = maxAge;
             return this;
+        }
+
+        /**
+         * 拷贝列表并校验每个取值均为合法 token：方法名与头名写出时以逗号 join 进响应头，
+         * 非 token 取值（含空白、控制字符与 CR/LF）会在写出时被拒，故在配置期即拒收。
+         *
+         * @param values    取值列表，不能为 null
+         * @param attribute 属性名，用于拒收消息
+         * @return 不可变拷贝
+         * @throws IllegalArgumentException 列表含非 token 取值
+         */
+        private static List<String> copyOfTokens(List<String> values, String attribute) {
+            List<String> copy = List.copyOf(Objects.requireNonNull(values, attribute + " must not be null"));
+            for (String value : copy) {
+                if (!TOKEN.matcher(value).matches()) {
+                    throw new IllegalArgumentException(attribute + " contains an invalid token: " + value);
+                }
+            }
+            return copy;
         }
 
         /**
