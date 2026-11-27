@@ -51,7 +51,6 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 | 方法 | 默认值 | 约束 | 作用 |
 | --- | --- | --- | --- |
 | `maxInFlightResponses` | `8` | 大于 `0` | 单条连接在途响应的深度上限 |
-| `showRequestLog` | `true` | 无 | 请求日志开关，当前版本未接入 |
 | `showExceptionStack` | `false` | 无 | 500 错误页是否回显完整异常栈 |
 | `sessionCheckTime` | `300000` | 不小于 `1000` | 会话回收检查间隔，毫秒 |
 | `sessionMaxNotUseTime` | `1800000` | 不小于 `1000`，小于 `60000` 告警 | 会话最大空闲时长，毫秒 |
@@ -78,9 +77,7 @@ HttpConfig.builder()
 
 ### 1.2 请求日志
 
-请求日志由编排器在响应写出完成的回调里打印，内容是请求方法、URI、耗时和写出成败，日志级别为 DEBUG。是否输出取决于日志框架的级别配置。
-
-`showRequestLog` 当前没有被处理器读取，改这个值不会改变日志输出。保留它是为了后续接入独立的开关。
+请求日志由编排器在响应写出完成的回调里打印，内容是请求方法、URI、耗时和写出成败，日志级别为 DEBUG。是否输出取决于日志框架的级别配置，框架不提供独立的请求日志开关。
 
 ### 1.3 会话回收
 

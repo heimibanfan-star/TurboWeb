@@ -9,7 +9,7 @@ import java.util.Objects;
 
 /**
  * http请求应用配置类（不可变），只包含与http请求应用相关的纯参数配置：
- * 请求串行化开关、请求日志开关、错误页堆栈回显开关、缺省字符集、session回收参数与http调度器限流参数。
+ * 请求串行化开关、错误页堆栈回显开关、缺省字符集、session回收参数与http调度器限流参数。
  * <p>
  * 协议编解码、线程、连接数等服务器层配置见 {@link ServerConfig}；
  * 中间件、session管理器等组件对象不属于配置，由 HttpServerRuntime 的建造者持有。
@@ -19,7 +19,6 @@ import java.util.Objects;
  * <pre>{@code
  * HttpConfig config = HttpConfig.builder()
  *         .maxInFlightResponses(16)
- *         .showRequestLog(true)
  *         .sessionMaxNotUseTime(1800000)
  *         .build();
  * }</pre>
@@ -33,11 +32,6 @@ public final class HttpConfig {
      * 防止管线化积压或永不终结的响应（如SSE）使定序缓冲无界增长
      */
     private final int maxInFlightResponses;
-
-    /**
-     * 是否显示请求日志
-     */
-    private final boolean showRequestLog;
 
     /**
      * 500 错误页是否回显完整异常栈
@@ -87,7 +81,6 @@ public final class HttpConfig {
 
     private HttpConfig(Builder builder) {
         this.maxInFlightResponses = builder.maxInFlightResponses;
-        this.showRequestLog = builder.showRequestLog;
         this.showExceptionStack = builder.showExceptionStack;
         this.sessionCheckTime = builder.sessionCheckTime;
         this.sessionMaxNotUseTime = builder.sessionMaxNotUseTime;
@@ -108,10 +101,6 @@ public final class HttpConfig {
 
     public int getMaxInFlightResponses() {
         return maxInFlightResponses;
-    }
-
-    public boolean isShowRequestLog() {
-        return showRequestLog;
     }
 
     public boolean isShowExceptionStack() {
@@ -158,8 +147,6 @@ public final class HttpConfig {
 
         private int maxInFlightResponses = 8;
 
-        private boolean showRequestLog = true;
-
         private boolean showExceptionStack = false;
 
         private long sessionCheckTime = 300000;
@@ -191,16 +178,6 @@ public final class HttpConfig {
                 throw new IllegalArgumentException("maxInFlightResponses must be > 0");
             }
             this.maxInFlightResponses = maxInFlightResponses;
-            return this;
-        }
-
-        /**
-         * 是否显示请求日志
-         *
-         * @param showRequestLog true显示
-         */
-        public Builder showRequestLog(boolean showRequestLog) {
-            this.showRequestLog = showRequestLog;
             return this;
         }
 
