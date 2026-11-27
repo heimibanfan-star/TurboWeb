@@ -15,6 +15,7 @@ TurboWeb 的 WebSocket 支持由独立的 `WebSocketServerRuntime` 提供，与 
 - 处理器基类由 `AbstractWebSocketHandler` 更名为 `WebSocketHandler`；需要 Netty 原始帧时实现 `UnSafeWebSocketHandler`。
 - 会话不再提供属性挂载入口，连接级业务状态由使用方自行维护。
 - WebSocket 异常收敛为模块内的 `WebSocketException`。
+- 下架 `onPing` 与 `sendPong`：客户端 Ping 由框架自动回送同载荷 Pong，业务不可见；主动心跳用 `sendPing()`，对端回包由 `onPong` 观测。
 
 ## 1. 引入依赖
 
@@ -48,7 +49,7 @@ Maven：
 
 ## 2. 编写处理器
 
-继承 `WebSocketHandler`，实现 `onText` 与 `onBinary`。`onOpen`、`onClose`、`onPing`、`onPong` 都有默认实现，按需覆盖：
+继承 `WebSocketHandler`，实现 `onText` 与 `onBinary`。`onOpen`、`onClose`、`onPong` 都有默认实现，按需覆盖：
 
 ```java
 package demo;
@@ -87,11 +88,10 @@ public class EchoHandler extends WebSocketHandler {
 | `onOpen(WebSocketSession)` | 握手完成、会话创建后调用，早于该连接的任何消息 |
 | `onText(session, String)` | 收到文本消息，参数是完整消息解码后的字符串 |
 | `onBinary(session, byte[])` | 收到二进制消息，参数是完整消息内容的拷贝 |
-| `onPing(session, byte[])` | 收到 Ping 帧，默认回送一个空载荷 Pong |
-| `onPong(session, byte[])` | 收到 Pong 帧，默认不做处理 |
+| `onPong(session, byte[])` | 收到 Pong 帧（通常是对 `sendPing()` 的回应），参数是 pong 载荷的拷贝，默认不做处理 |
 | `onClose(WebSocketSession)` | 连接断开时调用一次，与 `onOpen` 成对：握手完成前就断开的连接两者都不回调，参数不为 `null` |
 
-`onText` 与 `onBinary` 是抽象方法，必须实现；其余方法按需覆盖。覆盖 `onPing` 后默认的自动回 Pong 不再发生，需要自己调用 `session.sendPong()`。
+`onText` 与 `onBinary` 是抽象方法，必须实现；其余方法按需覆盖。客户端发来的 Ping 帧由框架自动回送同载荷 Pong，不回调业务，也没有关闭这一行为的入口。
 
 处理器实例在整个运行时内只有一份，被所有连接共用，回调可能在不同线程上并发执行，因此不要在实例字段里保存单条连接的临时数据，共享状态要用线程安全的容器。
 
@@ -162,7 +162,6 @@ websocat ws://localhost:8080/ws/chat
 | `sendBinary(ByteBuf)` | 以 `ByteBuf` 发送二进制帧，返回 `ChannelFuture` |
 | `send(WebSocketFrame)` | 发送任意类型的帧，返回 `ChannelFuture` |
 | `sendPing()` | 发送空载荷 Ping 帧 |
-| `sendPong()` | 发送空载荷 Pong 帧 |
 | `close()` | 关闭当前连接 |
 | `path()` | 握手请求的 uri |
 | `headers()` | 握手请求的请求头 |
@@ -251,7 +250,7 @@ WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
 一条连接的完整回调顺序是：
 
 ```text
-onOpen -> onText / onBinary / onPing / onPong ... -> onClose
+onOpen -> onText / onBinary / onPong ... -> onClose
 ```
 
 - `onOpen` 在握手完成、会话创建之后调用，先于该会话的任何消息回调完成。
@@ -281,7 +280,6 @@ runtime.close();
 
 ```java
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
-import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import top.turboweb.websocket.UnSafeWebSocketHandler;
@@ -303,11 +301,6 @@ public class RawHandler implements UnSafeWebSocketHandler {
     }
 
     @Override
-    public void onUnSafePing(WebSocketSession session, PingWebSocketFrame frame) {
-        session.sendPong();
-    }
-
-    @Override
     public void onUnSafePong(WebSocketSession session, PongWebSocketFrame frame) {
     }
 
@@ -324,15 +317,16 @@ public class RawHandler implements UnSafeWebSocketHandler {
 - 帧与帧内容只在回调执行期间有效。只想留下内容时，复制成自己的数据（例如 `ByteBufUtil.getBytes(frame.content())`）比在帧上延长生命周期更安全。
 - 裸帧接口把引用计数与内存安全的责任交给使用方，建议只在确有极致性能要求时使用；普通业务优先用 `WebSocketHandler`，由框架完成内容复制。
 
-`WebSocketHandler` 已经实现了这四个 `onUnSafe*` 方法并标记为 `final`，继承它之后无法绕过内容复制。
+`WebSocketHandler` 已经实现了这三个 `onUnSafe*` 方法并标记为 `final`，继承它之后无法绕过内容复制。
 
 ## 9. 使用限制
 
 - **没有会话属性接口。** 连接级状态由使用方按会话自行维护；见第 4 节。
 - **处理器是单例。** 同一个运行时只有一份处理器实例，回调可能并发执行，实例字段必须线程安全。
 - **同一会话的消息串行执行。** 到达顺序即回调顺序，业务无需加锁保序；不同会话之间并发，处理器的共享字段仍须线程安全。
-- **没有自动心跳。** 框架不会定时发送 Ping，需要保活时自行调用 `session.sendPing()`。
-- **协议参数不可配。** 建造者只开放路径、处理器与线程模型；子协议、压缩、帧长度上限等沿用 Netty `WebSocketServerProtocolHandler` 的默认配置，当前没有开放配置入口。
+- **没有自动心跳。** 框架不会定时发送 Ping，需要保活时自行调用 `session.sendPing()`；入站 Ping 由框架自动应答，业务只能通过 `onPong` 观察对端回包。
+- **Pong 回调与业务消息同队。** `onPong` 与文本、二进制消息共用同一会话的串行队列，测得的往返时间包含排队延迟；在 `onPong` 内阻塞会拖后同会话的后续消息。
+- **协议参数不可配。** 建造者只开放路径、处理器与线程模型；子协议、压缩、帧长度上限等沿用 Netty `WebSocketServerProtocolHandler` 的默认配置，入站 Pong 帧固定放行给业务，当前没有开放配置入口。
 - **裸帧接口不安全。** 框架不复制帧内容，引用计数与内存安全由使用方负责；除确有极致性能要求外，不建议使用 `UnSafeWebSocketHandler`。
 - **路径是正则，不是路由模式。** 不支持 `@Route` 那样的 `{id}` 路径参数，参数从握手 uri 的查询串自行解析（`session.path()` 或 `session.headers()`）。
 

@@ -79,11 +79,6 @@ final class RecordingWebSocketSession implements WebSocketSession {
     }
 
     @Override
-    public void sendPong() {
-        calls.add("sendPong");
-    }
-
-    @Override
     public void close() {
         calls.add("close");
     }

@@ -9,7 +9,6 @@ import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
-import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -99,16 +98,6 @@ class StandardWebSocketSessionTest {
         session.sendPing();
 
         PingWebSocketFrame frame = channel.readOutbound();
-        assertNotNull(frame);
-        assertEquals(0, frame.content().readableBytes());
-        frame.release();
-    }
-
-    @Test
-    void sendPongWritesEmptyPongFrame() {
-        session.sendPong();
-
-        PongWebSocketFrame frame = channel.readOutbound();
         assertNotNull(frame);
         assertEquals(0, frame.content().readableBytes());
         frame.release();

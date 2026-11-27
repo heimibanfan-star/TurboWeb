@@ -16,6 +16,7 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrameAggregator;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
@@ -226,6 +227,39 @@ class WebSocketInitChannelHandlerTest {
         assertEquals(1, business.events.stream().filter("text"::equals).count(), "分片消息只回调一次");
         assertEquals("abcd", business.payloads.getLast(), "控制帧插在分片之间不得截断消息");
 
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void clientPingIsAnsweredByFrameworkWithoutBusinessCallback() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+        ByteBuf handshakeResponse = channel.readOutbound();
+        assertNotNull(handshakeResponse);
+        handshakeResponse.release();
+
+        channel.writeInbound(new PingWebSocketFrame(Unpooled.copiedBuffer(new byte[]{9})));
+
+        ByteBuf pong = channel.readOutbound();
+        assertNotNull(pong, "入站ping必须由框架自动回送pong");
+        assertEquals(0x8A, pong.getUnsignedByte(pong.readerIndex()), "出站帧必须是pong（FIN置位，opcode为0x0A）");
+        assertEquals(1, pong.getUnsignedByte(pong.readerIndex() + 1), "pong载荷长度必须与ping一致");
+        assertEquals(9, pong.getUnsignedByte(pong.readerIndex() + 2), "pong载荷必须回显ping的载荷");
+        pong.release();
+
+        assertEquals(List.of("open"), business.events, "入站ping不得触发业务回调");
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    void clientPongReachesBusinessCallback() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpServerCodec(), newHandler());
+        channel.writeInbound(handshakeRequest("/ws/chat", "Upgrade"));
+
+        channel.writeInbound(new PongWebSocketFrame(Unpooled.copiedBuffer(new byte[]{4, 5})));
+
+        assertEquals(List.of("open", "pong"), business.events, "入站pong必须回调业务");
+        assertArrayEquals(new byte[]{4, 5}, (byte[]) business.payloads.get(0));
         channel.finishAndReleaseAll();
     }
 

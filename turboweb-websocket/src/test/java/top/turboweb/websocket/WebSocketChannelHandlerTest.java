@@ -8,7 +8,6 @@ import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.ContinuationWebSocketFrame;
-import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
@@ -101,19 +100,6 @@ class WebSocketChannelHandlerTest {
     }
 
     @Test
-    void pingFrameIsDispatchedWithSession() {
-        WebSocketSession session = shakeHand();
-        PingWebSocketFrame frame = new PingWebSocketFrame(Unpooled.copiedBuffer(new byte[]{3}));
-
-        channel.writeInbound(frame);
-
-        assertEquals(List.of("open", "ping"), business.events);
-        assertSame(session, business.lastSession);
-        assertArrayEquals(new byte[]{3}, (byte[]) business.payloads.get(0));
-        assertEquals(0, frame.refCnt());
-    }
-
-    @Test
     void pongFrameIsDispatchedWithSession() {
         WebSocketSession session = shakeHand();
         PongWebSocketFrame frame = new PongWebSocketFrame(Unpooled.copiedBuffer(new byte[]{4}));
@@ -133,7 +119,7 @@ class WebSocketChannelHandlerTest {
 
         channel.writeInbound(frame);
 
-        assertEquals(List.of("open"), business.events, "文本、二进制、ping、pong 之外的帧不应触发业务回调");
+        assertEquals(List.of("open"), business.events, "文本、二进制、pong 之外的帧不应触发业务回调");
         assertEquals(1, executor.submissions, "未知帧同样经执行器提交分派");
         assertEquals(0, frame.refCnt());
     }

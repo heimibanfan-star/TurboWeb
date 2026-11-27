@@ -68,11 +68,6 @@ public interface WebSocketSession {
     void sendPing();
 
     /**
-     * 发送 WebSocket Pong 帧，用于响应 Ping 帧。
-     */
-    void sendPong();
-
-    /**
      * 关闭当前 WebSocket 会话。
      * <p>关闭后，连接将不可用，发送消息将失败。</p>
      */

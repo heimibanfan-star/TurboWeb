@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 记录全部业务回调的处理器替身；四个帧回调均覆写，用于核对分发结果。
+ * 记录全部业务回调的处理器替身；三个帧回调均覆写，用于核对分发结果。
  */
 final class RecordingWebSocketHandler extends WebSocketHandler {
 
@@ -42,13 +42,6 @@ final class RecordingWebSocketHandler extends WebSocketHandler {
     @Override
     public void onBinary(WebSocketSession session, byte[] content) {
         events.add("binary");
-        payloads.add(content);
-        lastSession = session;
-    }
-
-    @Override
-    public void onPing(WebSocketSession session, byte[] content) {
-        events.add("ping");
         payloads.add(content);
         lastSession = session;
     }

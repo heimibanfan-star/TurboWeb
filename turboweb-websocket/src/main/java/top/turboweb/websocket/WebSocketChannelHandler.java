@@ -5,7 +5,6 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
-import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
@@ -65,7 +64,7 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
     }
 
     /**
-     * 按帧的具体类型分派到对应的裸帧回调，文本、二进制、ping、pong 之外的帧不做处理。
+     * 按帧的具体类型分派到对应的裸帧回调，文本、二进制、pong 之外的帧不做处理。
      *
      * @param session        websocket会话
      * @param webSocketFrame 入站帧
@@ -75,8 +74,6 @@ public class WebSocketChannelHandler extends SimpleChannelInboundHandler<WebSock
             webSocketHandler.onUnSafeText(session, textWebSocketFrame);
         } else if (webSocketFrame instanceof BinaryWebSocketFrame binaryWebSocketFrame) {
             webSocketHandler.onUnSafeBinary(session, binaryWebSocketFrame);
-        } else if (webSocketFrame instanceof PingWebSocketFrame pingWebSocketFrame) {
-            webSocketHandler.onUnSafePing(session, pingWebSocketFrame);
         } else if (webSocketFrame instanceof PongWebSocketFrame pongWebSocketFrame) {
             webSocketHandler.onUnSafePong(session, pongWebSocketFrame);
         }

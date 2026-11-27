@@ -13,6 +13,7 @@ import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketCloseStatus;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketFrameAggregator;
+import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolConfig;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
@@ -121,7 +122,7 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
      * 握手完成后由协议处理器发出 {@link WebSocketServerProtocolHandler.HandshakeComplete} 事件携带。
      * <p>
      * 追加顺序为协议处理器、帧聚合处理器、分发处理器：入站分片帧先由聚合处理器拼合为完整消息，
-     * 分发处理器只接收完整消息帧。
+     * 分发处理器只接收完整消息帧。协议处理器不丢弃入站pong帧，pong帧交由分发处理器回调业务。
      * </p>
      *
      * @param ctx     管道上下文
@@ -131,7 +132,12 @@ public class WebSocketInitChannelHandler extends SimpleChannelInboundHandler<Ful
         ChannelPipeline pipeline = ctx.pipeline();
         String uri = request.uri();
         if (pipeline.get(WebSocketServerProtocolHandler.class) == null) {
-            pipeline.addLast(new WebSocketServerProtocolHandler(uri) {
+            // 入站pong默认由协议处理器丢弃，关闭丢弃后才会流转到分发处理器回调业务
+            WebSocketServerProtocolConfig protocolConfig = WebSocketServerProtocolConfig.newBuilder()
+                    .websocketPath(uri)
+                    .dropPongFrames(false)
+                    .build();
+            pipeline.addLast(new WebSocketServerProtocolHandler(protocolConfig) {
                 @Override
                 public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
                     if (evt instanceof WebSocketServerProtocolHandler.HandshakeComplete handshakeComplete) {

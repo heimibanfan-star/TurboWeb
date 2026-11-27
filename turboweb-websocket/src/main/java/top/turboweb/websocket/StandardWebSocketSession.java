@@ -51,15 +51,6 @@ public class StandardWebSocketSession implements WebSocketSession{
     }
 
     /**
-     * 发送 WebSocket Pong 帧，用于响应 Ping 帧。
-     */
-    @Override
-    public void sendPong() {
-        PongWebSocketFrame pongWebSocketFrame = new PongWebSocketFrame(Unpooled.EMPTY_BUFFER);
-        channel.writeAndFlush(pongWebSocketFrame);
-    }
-
-    /**
      * 关闭当前 WebSocket 会话及底层 Netty 通道。
      */
     @Override

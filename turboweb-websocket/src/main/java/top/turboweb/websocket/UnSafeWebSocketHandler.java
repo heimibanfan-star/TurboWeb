@@ -1,7 +1,6 @@
 package top.turboweb.websocket;
 
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
-import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PongWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 
@@ -15,7 +14,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
  * <p>
  * 线程与顺序语义：{@link #onOpen} 与 {@link #onClose} 在连接所属的事件循环线程上同步执行，
  * 同一连接的两者固定为同一线程，实现方不得在其中阻塞，否则会滞连同一条事件循环上的其它连接。
- * 四个帧回调经微任务执行器执行，默认实现不占用事件循环线程：同一会话的帧按到达顺序逐个回调，
+ * 三个帧回调经微任务执行器执行，默认实现不占用事件循环线程：同一会话的帧按到达顺序逐个回调，
  * 同一时刻至多一个帧在途，不同会话之间互不阻塞。{@link #onOpen} 与 {@link #onClose} 成对回调，
  * 握手完成前即断开的连接两者都不回调。{@link #onOpen} 先于该会话的任何帧回调完成；
  * {@link #onClose} 则可能与一个在途的帧回调并发，且不等待在途帧结束；关闭时仍留在待执行队列中的帧
@@ -46,14 +45,6 @@ public interface UnSafeWebSocketHandler {
      * @param binaryWebSocketFrame Netty原始二进制帧
      */
     void onUnSafeBinary(WebSocketSession session, BinaryWebSocketFrame binaryWebSocketFrame);
-
-    /**
-     * 处理收到ping帧
-     *
-     * @param session websocket session会话
-     * @param pingWebSocketFrame Netty原始ping帧
-     */
-    void onUnSafePing(WebSocketSession session, PingWebSocketFrame pingWebSocketFrame);
 
     /**
      * 处理收到pong帧
