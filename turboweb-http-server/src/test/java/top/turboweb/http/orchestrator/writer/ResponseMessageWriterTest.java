@@ -40,7 +40,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * 构造期自定义登记规则（内置处理器类拒登、同类重复拒登、null 列表与 null 元素拒登、
  * 构造即经 init 注入资源提供者）、
  * 降级报错页的消息头继承（原响应非实体头按序继承，实体头剔除且头名匹配大小写不敏感）、
- * HEAD 抑制写出（字节消息保留 Content-Length 但不写体、流式消息不订阅、降级报错页同样只写首部）。
+ * HEAD 抑制写出（字节消息保留 Content-Length 但不写体、流式消息不订阅、降级报错页同样只写首部）、
+ * 分发阶段同步抛错的兜底（Exception 与 Error 同属兜底范围、关闭通道并把关闭失败挂到原异常上、
+ * 处理器先上报再抛出时兜底上报与处理器上报叠加）、
+ * 分发器对处理器自行上报的边界（未上报即返回属合法中间状态且不代报、
+ * 异步终态上报不被干预、以异常上报不触发关闭通道）。
  */
 class ResponseMessageWriterTest {
 
@@ -88,6 +92,80 @@ class ResponseMessageWriterTest {
 
         ResourceProvider injectedProvider() {
             return provider;
+        }
+    }
+
+    /** 自定义处理器夹具：进入即同步抛错，模拟写出处理器入口的同步失败 */
+    private static final class ThrowingHandler implements MessageWriteHandler {
+
+        private final RuntimeException failure;
+
+        private ThrowingHandler(RuntimeException failure) {
+            this.failure = failure;
+        }
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            throw failure;
+        }
+    }
+
+    /** 自定义处理器夹具：先上报结果再同步抛错，模拟违反回调契约的处理器实现 */
+    private static final class ReportThenThrowHandler implements MessageWriteHandler {
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            callback.onFinally(null, CallbackType.FINISHED);
+            throw new IllegalStateException("late failure");
+        }
+    }
+
+    /** 自定义处理器夹具：进入即抛出 Error，模拟非 RuntimeException 的同步失败 */
+    private static final class ThrowingErrorHandler implements MessageWriteHandler {
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            throw new NoClassDefFoundError("handler error");
+        }
+    }
+
+    /** 自定义处理器夹具：同步返回且不上报，模拟写出仍在进行中的合法中间状态 */
+    private static final class SilentHandler implements MessageWriteHandler {
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            // 不写出、不上报：写出由外部异步完成
+        }
+    }
+
+    /** 自定义处理器夹具：留下回调，由测试在 write 返回之后手动上报 */
+    private static final class DeferredHandler implements MessageWriteHandler {
+
+        private MessageWriteHandler.Callback retained;
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            this.retained = callback;
+        }
+
+        /** 在 write 返回之后上报成功 */
+        void reportSuccess() {
+            retained.onFinally(null, CallbackType.FINISHED);
+        }
+    }
+
+    /** 自定义处理器夹具：以 FINISHED 携带异常上报后正常返回，不把异常抛给分发器 */
+    private static final class ReportingFailureHandler implements MessageWriteHandler {
+
+        private final RuntimeException failure;
+
+        private ReportingFailureHandler(RuntimeException failure) {
+            this.failure = failure;
+        }
+
+        @Override
+        public void write(HttpConnection connection, HttpResponseMessage<?> message, Callback callback) {
+            callback.onFinally(failure, CallbackType.FINISHED);
         }
     }
 
@@ -142,6 +220,22 @@ class ResponseMessageWriterTest {
         @Override
         public CompletableFuture<Void> writeHeaders(StatusLine statusLine, Map<String, List<String>> headers) {
             throw new IllegalStateException("sync failure on headers");
+        }
+    }
+
+    /** 关闭通道同步抛错的连接替身：验证兜底上报不被关闭失败掩盖 */
+    private static final class ThrowingCloseConnection extends RecordingHttpConnection {
+
+        private int closeAttempts;
+
+        @Override
+        public CompletableFuture<Void> close() {
+            closeAttempts++;
+            throw new UnsupportedOperationException("close failed");
+        }
+
+        int closeAttempts() {
+            return closeAttempts;
         }
     }
 
@@ -547,6 +641,128 @@ class ResponseMessageWriterTest {
         assertEquals("sync failure on headers", callback.error().getMessage());
         assertEquals(MessageWriteHandler.CallbackType.FINISHED, callback.type());
         assertEquals(0, connection.finishCount());
+    }
+
+    @Test
+    void handlerSyncThrowClosesChannelAndReportsFailure() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(new ThrowingHandler(new IllegalStateException("handler failed"))))
+                .write(connection, new SubscribedMessage(ThrowingHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(1, callback.count(), "处理器入口同步抛错经回调恰好上报一次");
+        assertInstanceOf(IllegalStateException.class, callback.error(), "上报处理器抛出的原异常");
+        assertEquals("handler failed", callback.error().getMessage());
+        assertEquals(MessageWriteHandler.CallbackType.FINISHED, callback.type());
+        assertEquals(1, connection.closeCount(), "分发阶段同步失败后帧序不可信，通道以关闭收尾");
+        assertNull(connection.writtenStatusLine(), "分发失败后不得再写出响应");
+    }
+
+    @Test
+    void handlerReportingThenThrowingIsReportedAgainByBoundary() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(new ReportThenThrowHandler()))
+                .write(connection, new SubscribedMessage(ReportThenThrowHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(2, callback.count(), "处理器先上报后抛错时，兜底上报与处理器上报叠加");
+        assertEquals("late failure", callback.error().getMessage(), "兜底上报携带处理器抛出的原异常");
+        assertEquals(MessageWriteHandler.CallbackType.FINISHED, callback.type());
+        assertEquals(1, connection.closeCount(), "抛错仍按失败收尾关闭通道");
+    }
+
+    @Test
+    void handlerThrowingErrorIsCaughtByBoundary() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(new ThrowingErrorHandler()))
+                .write(connection, new SubscribedMessage(ThrowingErrorHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(1, callback.count(), "Error 与 RuntimeException 同属兜底范围，经回调恰好上报一次");
+        assertInstanceOf(NoClassDefFoundError.class, callback.error(), "上报处理器抛出的原错误");
+        assertEquals("handler error", callback.error().getMessage());
+        assertEquals(MessageWriteHandler.CallbackType.FINISHED, callback.type());
+        assertEquals(1, connection.closeCount(), "同步抛错后帧序不可信，通道以关闭收尾");
+        assertNull(connection.writtenStatusLine(), "分发失败后不得再写出响应");
+    }
+
+    @Test
+    void handlerReturningWithoutReportingKeepsWritePending() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(new SilentHandler()))
+                .write(connection, new SubscribedMessage(SilentHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(0, callback.count(), "处理器未上报即返回，分发器不判定失败、不代报结果");
+        assertEquals(0, connection.closeCount(), "写出仍在进行不算失败，不得关闭通道");
+        assertNull(connection.writtenStatusLine(), "处理器未写出时通道上无响应");
+    }
+
+    @Test
+    void handlerReportingAfterReturnIsAccepted() {
+        DeferredHandler handler = new DeferredHandler();
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(handler))
+                .write(connection, new SubscribedMessage(DeferredHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(0, callback.count(), "同步执行片段内分发器不代报结果");
+
+        handler.reportSuccess();
+
+        assertEquals(1, callback.count(), "异步终态上报恰好生效一次");
+        assertNull(callback.error());
+        assertEquals(0, connection.closeCount(), "处理器自行上报成功，分发器不介入收尾");
+    }
+
+    @Test
+    void handlerReportingFailureWithoutThrowingLeavesChannelOpen() {
+        IllegalStateException failure = new IllegalStateException("write failed");
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(new ReportingFailureHandler(failure)))
+                .write(connection, new SubscribedMessage(ReportingFailureHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(1, callback.count(), "处理器自行上报失败，分发器不再补报");
+        assertSame(failure, callback.error(), "上报的失败原样交给回调使用者");
+        assertEquals(MessageWriteHandler.CallbackType.FINISHED, callback.type());
+        assertEquals(0, connection.closeCount(), "以异常上报不是同步抛出，分发器不关闭通道");
+    }
+
+    @Test
+    void closeFailureDuringBoundaryDoesNotMaskOriginalError() {
+        ThrowingCloseConnection connection = new ThrowingCloseConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(new ThrowingHandler(new IllegalStateException("handler failed"))))
+                .write(connection, new SubscribedMessage(ThrowingHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertEquals(1, connection.closeAttempts(), "兜底先尝试关闭通道");
+        assertEquals(1, callback.count(), "关闭失败不吞掉兜底上报");
+        assertEquals("handler failed", callback.error().getMessage(), "上报的是处理器抛出的原异常");
+        assertEquals(1, callback.error().getSuppressed().length, "关闭失败挂到原异常上，不替代上报主体");
+        assertEquals("close failed", callback.error().getSuppressed()[0].getMessage());
+    }
+
+    @Test
+    void headSyncThrowIsCaughtBySameBoundary() {
+        ThrowingHeadersConnection connection = new ThrowingHeadersConnection();
+        CallbackTrap callback = new CallbackTrap();
+        SubscribedMessage message = new SubscribedMessage(StreamMessageWriteHandler.class, new Object());
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of())
+                .writeHead(connection, message, callback, DEFAULT_CHARSET);
+
+        assertEquals(1, callback.count(), "HEAD 写出与常规写出共用同步兜底");
+        assertEquals("sync failure on headers", callback.error().getMessage());
+        assertEquals(1, connection.closeCount(), "HEAD 写出同步抛错同样关闭通道");
+        assertEquals(0, connection.finishCount(), "同步失败不得再写结束标记");
     }
 
     @Test

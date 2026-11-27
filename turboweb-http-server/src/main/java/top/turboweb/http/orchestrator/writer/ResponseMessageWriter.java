@@ -40,6 +40,14 @@ import java.util.stream.Stream;
  * 字节消息保留其声明的 Content-Length，流式与 SSE 消息只写首部与结束标记，不订阅事件流。
  * </p>
  * <p>
+ * 分发阶段（路由选择、写出方法的同步执行部分与写出处理器入口）同步抛出异常时，
+ * 本类关闭通道并以 FINISHED 向回调上报失败：失败后响应帧序不可信，
+ * 关闭通道防止半截响应与后续响应在连接复用时交错。
+ * 异步写出的结果由各写出方法的完成回调关闭通道并上报，不经本类的同步兜底；
+ * 写出处理器对自身回调的上报次数负责，处理器先上报再同步抛出时，
+ * 兜底上报与处理器上报叠加。
+ * </p>
+ * <p>
  * 构造期把传入的自定义处理器按具体类收集为不可变登记表：
  * 内置处理器类拒登，同一处理器类重复登记拒登，列表或元素为 null 拒登。
  * 内置策略组与自定义策略组的全部处理器在 final 字段赋值之前完成初始化注入，
@@ -163,6 +171,32 @@ public class ResponseMessageWriter {
     }
 
     /**
+     * 写出入口：分发阶段的同步异常在此统一兜底——路由选择、写出方法的同步执行部分
+     * 或写出处理器入口同步抛出时，先关闭通道再以 FINISHED 上报失败；
+     * 失败后帧序不可信，关闭防止半截响应与后续响应在连接复用时交错。
+     *
+     * @param connection     目标连接，提供写出通道
+     * @param message        待写出的响应消息
+     * @param callback       写出回调，报告本轮写出的结果，不能为 {@code null}
+     * @param defaultCharset 兜底字符集，不能为 {@code null}
+     * @param suppressBody   是否抑制消息体写出
+     */
+    private void write(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback,
+                       Charset defaultCharset, boolean suppressBody) {
+        try {
+            doWrite(connection, message, callback, defaultCharset, suppressBody);
+        } catch (Throwable e) {
+            // 分发阶段同步失败：帧序不可信，关闭通道让定序处理器释放后续缓冲，再上报失败
+            try {
+                connection.close();
+            } catch (Throwable closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            callback.onFinally(e, MessageWriteHandler.CallbackType.FINISHED);
+        }
+    }
+
+    /**
      * 选择写出方并写出响应消息：路由次序与降级规则不受抑制标志影响，
      * 抑制标志为 true 时消息体不写出，只写首部与结束标记。
      *
@@ -172,8 +206,8 @@ public class ResponseMessageWriter {
      * @param defaultCharset 兜底字符集，不能为 {@code null}
      * @param suppressBody   是否抑制消息体写出
      */
-    private void write(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback,
-                       Charset defaultCharset, boolean suppressBody) {
+    private void doWrite(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback,
+                         Charset defaultCharset, boolean suppressBody) {
         Objects.requireNonNull(defaultCharset, "The default charset must not be null");
         if (!message.headers().contains(CONTENT_TYPE)) {
             // 响应未携带 Content-Type：等同找不到处理器，降级写出报错页
@@ -216,13 +250,14 @@ public class ResponseMessageWriter {
      * 消息头中未携带 {@code Content-Length} 时按消息体长度补齐，已携带时不覆写；
      * 分块传输声明与定长写出互斥，已携带的 {@code Transfer-Encoding} 头在写出前剔除；
      * 消息体为空数组或抑制标志为 true 时跳过消息体写出，仍写出结束标记；
-     * 异步写出失败与写出通道同步抛错先关闭通道再经回调以 FINISHED 上报：
+     * 异步写出失败先关闭通道再经回调以 FINISHED 上报：
      * 失败后响应帧序已残缺，关闭通道防止半截响应与后续响应在连接复用时交错，失败链不再写结束标记。
+     * 同步抛出不由本方法处理，交由写出入口兜底关闭通道并上报。
      * </p>
      *
      * @param connection   目标连接，提供写出通道
      * @param message      待写出的字节响应消息
-     * @param callback     写出回调，报告本轮写出的唯一结果
+     * @param callback     写出回调，报告本轮写出的结果
      * @param suppressBody 是否抑制消息体写出
      */
     private void writeByteMessage(HttpConnection connection, ByteResponseMessage message, MessageWriteHandler.Callback callback,
@@ -232,25 +267,20 @@ public class ResponseMessageWriter {
             message.headers().set(CONTENT_LENGTH, String.valueOf(content.length));
         }
         message.headers().remove(TRANSFER_ENCODING);
-        try {
-            connection.writeHeaders(message.statusLine(), message.headers().asMap())
-                    .thenCompose(v -> suppressBody || content.length == 0
-                            ? CompletableFuture.<Void>completedFuture(null)
-                            : connection.write(content))
-                    .thenCompose(v -> connection.finishWrite())
-                    .whenComplete((v, e) -> {
-                        if (e != null) {
-                            // 写出失败帧序已残缺，先关闭通道防连接复用时半截响应与后续响应交错，再上报失败
-                            connection.close();
-                        }
-                        callback.onFinally(
-                                e instanceof CompletionException completion ? completion.getCause() : e,
-                                MessageWriteHandler.CallbackType.FINISHED);
-                    });
-        } catch (Throwable e) {
-            connection.close();
-            callback.onFinally(e, MessageWriteHandler.CallbackType.FINISHED);
-        }
+        connection.writeHeaders(message.statusLine(), message.headers().asMap())
+                .thenCompose(v -> suppressBody || content.length == 0
+                        ? CompletableFuture.<Void>completedFuture(null)
+                        : connection.write(content))
+                .thenCompose(v -> connection.finishWrite())
+                .whenComplete((v, e) -> {
+                    if (e != null) {
+                        // 写出失败帧序已残缺，先关闭通道防连接复用时半截响应与后续响应交错，再上报失败
+                        connection.close();
+                    }
+                    callback.onFinally(
+                            e instanceof CompletionException completion ? completion.getCause() : e,
+                            MessageWriteHandler.CallbackType.FINISHED);
+                });
     }
 
     /**
@@ -258,30 +288,26 @@ public class ResponseMessageWriter {
      * <p>
      * 传输编码声明与无体响应互斥，写出前剔除；不补写 {@code Content-Length}——
      * 流式响应的完整长度未知，HEAD 响应以省略该头表达。
-     * 异步写出失败与写出通道同步抛错先关闭通道再经回调以 FINISHED 上报，与字节写出同口径。
+     * 异步写出失败先关闭通道再经回调以 FINISHED 上报，与字节写出同口径；
+     * 同步抛出不由本方法处理，交由写出入口兜底。
      * </p>
      *
      * @param connection 目标连接，提供写出通道
      * @param message    待写出的响应消息
-     * @param callback   写出回调，报告本轮写出的唯一结果
+     * @param callback   写出回调，报告本轮写出的结果
      */
     private void writeHeadOnly(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback) {
         message.headers().remove(TRANSFER_ENCODING);
-        try {
-            connection.writeHeaders(message.statusLine(), message.headers().asMap())
-                    .thenCompose(v -> connection.finishWrite())
-                    .whenComplete((v, e) -> {
-                        if (e != null) {
-                            connection.close();
-                        }
-                        callback.onFinally(
-                                e instanceof CompletionException completion ? completion.getCause() : e,
-                                MessageWriteHandler.CallbackType.FINISHED);
-                    });
-        } catch (Throwable e) {
-            connection.close();
-            callback.onFinally(e, MessageWriteHandler.CallbackType.FINISHED);
-        }
+        connection.writeHeaders(message.statusLine(), message.headers().asMap())
+                .thenCompose(v -> connection.finishWrite())
+                .whenComplete((v, e) -> {
+                    if (e != null) {
+                        connection.close();
+                    }
+                    callback.onFinally(
+                            e instanceof CompletionException completion ? completion.getCause() : e,
+                            MessageWriteHandler.CallbackType.FINISHED);
+                });
     }
 
     /**
