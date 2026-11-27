@@ -39,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * 字节写出方法的三步写出与回调契约（Content-Length 补齐口径、失败链经回调上报且不再写结束标记）、
  * 构造期自定义登记规则（内置处理器类拒登、同类重复拒登、null 列表与 null 元素拒登、
  * 构造即经 init 注入资源提供者）、
- * 降级报错页的消息头继承（原响应非实体头按序继承，实体头剔除且头名匹配大小写不敏感）。
+ * 降级报错页的消息头继承（原响应非实体头按序继承，实体头剔除且头名匹配大小写不敏感）、
+ * HEAD 抑制写出（字节消息保留 Content-Length 但不写体、流式消息不订阅、降级报错页同样只写首部）。
  */
 class ResponseMessageWriterTest {
 
@@ -585,6 +586,82 @@ class ResponseMessageWriterTest {
         assertEquals(0, connection.finishCount(), "响应头写出失败后不得写结束标记");
         assertEquals(1, callback.count(), "回调恰好一次");
         assertInstanceOf(IllegalStateException.class, callback.error());
+    }
+
+    @Test
+    void headSuppressesByteBodyAndKeepsContentLength() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        ByteResponseMessage message = byteMessage("ok".getBytes(StandardCharsets.UTF_8));
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of())
+                .writeHead(connection, message, callback, DEFAULT_CHARSET);
+
+        assertEquals(1, callback.count(), "回调恰好一次");
+        assertNull(callback.error(), "写出成功无错误");
+        assertEquals(MessageWriteHandler.CallbackType.FINISHED, callback.type());
+        assertEquals(200, connection.writtenStatusLine().code(), "HEAD 与等价 GET 状态行一致");
+        assertTrue(connection.sentMessages().isEmpty(), "HEAD 响应不得写出消息体");
+        assertEquals("2", connection.writtenHeaders().get("Content-Length").getFirst(),
+                "Content-Length 保留完整响应体长度，不按空体改写");
+        assertEquals(1, connection.finishCount(), "仍写结束标记");
+    }
+
+    @Test
+    void headSuppressesStreamBodyWithoutSubscribing() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        AtomicInteger subscriptions = new AtomicInteger();
+        StreamResponseMessage message = new StreamResponseMessage(StatusLine.OK,
+                Flux.just("ok".getBytes(StandardCharsets.UTF_8))
+                        .doOnSubscribe(subscription -> subscriptions.incrementAndGet()));
+        message.headers().set("Content-Type", "text/event-stream");
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of())
+                .writeHead(connection, message, callback, DEFAULT_CHARSET);
+
+        assertEquals(0, subscriptions.get(), "HEAD 响应不得订阅流式消息体");
+        assertTrue(connection.sentMessages().isEmpty(), "HEAD 响应不得写出消息体");
+        assertFalse(connection.writtenHeaders().containsKey("Transfer-Encoding"), "无体响应不带传输编码");
+        assertFalse(connection.writtenHeaders().containsKey("Content-Length"),
+                "流式响应长度未知，HEAD 以省略 Content-Length 表达");
+        assertEquals(1, connection.finishCount());
+        assertEquals(1, callback.count());
+        assertNull(callback.error());
+    }
+
+    @Test
+    void headSkipsDeclaredWriteHandler() {
+        MarkingHandler handler = new MarkingHandler();
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of(handler))
+                .writeHead(connection, new SubscribedMessage(MarkingHandler.class, new Object()), callback, DEFAULT_CHARSET);
+
+        assertFalse(handler.wasWritten(), "HEAD 响应不进入消息声明的写出处理器");
+        assertEquals(200, connection.writtenStatusLine().code(), "首部照常写出");
+        assertEquals(1, connection.finishCount());
+        assertEquals(1, callback.count());
+        assertNull(callback.error());
+    }
+
+    @Test
+    void headSuppressesErrorPageBody() {
+        RecordingHttpConnection connection = new RecordingHttpConnection();
+        HttpResponseMessage<String> message = new HttpResponseMessage<>(StatusLine.OK, "text");
+        CallbackTrap callback = new CallbackTrap();
+
+        new ResponseMessageWriter(resourceManagerOf(), List.of())
+                .writeHead(connection, message, callback, DEFAULT_CHARSET);
+
+        assertEquals(500, connection.writtenStatusLine().code(), "缺 Content-Type 仍按常规写出降级");
+        assertTrue(connection.sentMessages().isEmpty(), "降级报错页的消息体同样抑制");
+        assertEquals("text/html;charset=utf-8", connection.writtenHeaders().get("Content-Type").getFirst());
+        assertTrue(connection.writtenHeaders().containsKey("Content-Length"), "报错页长度按完整消息体保留");
+        assertEquals(1, connection.finishCount());
+        assertEquals(1, callback.count());
+        assertNull(callback.error());
     }
 
     @Test

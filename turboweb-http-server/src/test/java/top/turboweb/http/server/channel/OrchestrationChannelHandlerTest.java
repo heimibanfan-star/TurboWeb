@@ -4,10 +4,13 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.LastHttpContent;
 import org.junit.jupiter.api.Test;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
+import top.turboweb.http.connection.SequencedDataChunk;
 import top.turboweb.http.connection.SequencedHttpConnection;
 import top.turboweb.http.connection.SequencedRequest;
 import top.turboweb.http.context.HttpContext;
@@ -106,6 +109,14 @@ class OrchestrationChannelHandlerTest {
         }
     }
 
+    /**
+     * 读出出站消息并解开序列化信使：编排写出经 {@link SequencedDataChunk} 承载原始出站消息。
+     */
+    private static Object readSequencedOutbound(EmbeddedChannel channel) {
+        Object out = channel.readOutbound();
+        return out instanceof SequencedDataChunk chunk ? chunk.message() : out;
+    }
+
     @Test
     void sequencedRequestIsOrchestratedWithSequenceCarryingConnection() {
         List<HttpContext> contexts = new ArrayList<>();
@@ -144,6 +155,23 @@ class OrchestrationChannelHandlerTest {
         assertTrue(firstConnection != secondConnection, "一请求一连接");
         assertEquals(1, firstConnection.sequence());
         assertEquals(2, secondConnection.sequence());
+        drainOutbound(channel);
+    }
+
+    @Test
+    void headRequestWritesHeadersOnly() {
+        List<HttpContext> contexts = new ArrayList<>();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                top.turboweb.http.server.channel.OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
+        FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.HEAD, "/head");
+
+        channel.writeInbound(new SequencedRequest(1, request));
+
+        assertEquals(1, contexts.size(), "HEAD 请求照常进入编排");
+        HttpResponse response = assertInstanceOf(HttpResponse.class, readSequencedOutbound(channel));
+        assertEquals("2", response.headers().get("Content-Length"), "Content-Length 取完整响应体长度");
+        assertSame(LastHttpContent.EMPTY_LAST_CONTENT, readSequencedOutbound(channel), "首部后直接写结束标记");
+        assertNull(readSequencedOutbound(channel), "HEAD 响应不得写出消息体");
         drainOutbound(channel);
     }
 

@@ -147,7 +147,8 @@ public class RequestOrchestrator {
                 signal -> {
                     try {
                         if (signal.finallyType() == MicroTaskExecutor.FinallyType.NOT_ACCEPT) {
-                            writeMessage(request.method().name(), request.uri(), startTime,
+                            writeMessage(request.method().name(), request.uri(),
+                                    HttpMethod.HEAD == request.method(), startTime,
                                     connectSession, toManyRequestsResponse());
                         }
                     } finally {
@@ -211,7 +212,7 @@ public class RequestOrchestrator {
             }
         }
         handleCorsHeaders(origin, message);
-        writeMessage(method, uri, startTime, connectSession, message);
+        writeMessage(method, uri, HttpMethod.HEAD == request.method(), startTime, connectSession, message);
     }
 
     /**
@@ -221,20 +222,27 @@ public class RequestOrchestrator {
      * 释放前取得的快照，回调触发时请求可能已释放，故回调不触碰请求对象。
      * 响应以 {@link MessageWriteHandler.CallbackType#IGNORE} 忽略的长生命周期写出
      * （如 SSE）无有限写出终态，不记录请求日志。
+     * HEAD 请求经写出器的只写首部路径写出：状态行与消息头照常，消息体不写出。
      *
      * @param method         请求方法名快照
      * @param uri            请求 URI 快照
+     * @param headRequest    请求方法是否为 HEAD
      * @param startTime      请求起始时刻（纳秒）
      * @param connectSession 当前连接会话，响应经其通道写出
      * @param message        待写出的响应消息
      */
-    private void writeMessage(String method, String uri, long startTime,
+    private void writeMessage(String method, String uri, boolean headRequest, long startTime,
                               HttpConnection connectSession, HttpResponseMessage<?> message) {
-        responseMessageWriter.write(connectSession, message, (error, type) -> {
+        MessageWriteHandler.Callback callback = (error, type) -> {
             if (type == MessageWriteHandler.CallbackType.FINISHED) {
                 log.debug(buildRequestLogMessage(method, uri, System.nanoTime() - startTime, error == null));
             }
-        }, defaultCharset);
+        };
+        if (headRequest) {
+            responseMessageWriter.writeHead(connectSession, message, callback, defaultCharset);
+        } else {
+            responseMessageWriter.write(connectSession, message, callback, defaultCharset);
+        }
     }
 
     /**

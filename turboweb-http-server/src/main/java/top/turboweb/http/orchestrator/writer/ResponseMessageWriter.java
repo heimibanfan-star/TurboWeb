@@ -36,6 +36,10 @@ import java.util.stream.Stream;
  * 描述原消息体的实体头（内容类型、长度、编码与传输编码）不继承。
  * </p>
  * <p>
+ * HEAD 响应经 {@link #writeHead} 写出：路由与降级规则同常规写出，消息体不写出；
+ * 字节消息保留其声明的 Content-Length，流式与 SSE 消息只写首部与结束标记，不订阅事件流。
+ * </p>
+ * <p>
  * 构造期把传入的自定义处理器按具体类收集为不可变登记表：
  * 内置处理器类拒登，同一处理器类重复登记拒登，列表或元素为 null 拒登。
  * 内置策略组与自定义策略组的全部处理器在 final 字段赋值之前完成初始化注入，
@@ -136,15 +140,50 @@ public class ResponseMessageWriter {
      */
     public void write(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback,
                       Charset defaultCharset) {
+        write(connection, message, callback, defaultCharset, false);
+    }
+
+    /**
+     * 写出 HEAD 响应：状态行与消息头按常规写出的同一套规则处理，响应体不写出。
+     * <p>
+     * 消息未携带 Content-Type 或找不到写出处理器时，仍先按常规写出降级为报错页，
+     * 只抑制报错页的消息体，保证 HEAD 与等价 GET 的状态行与消息头一致；
+     * 字节消息不写消息体，Content-Length 保留其已声明值或按完整消息体长度补齐；
+     * 流式与 SSE 消息只写首部与结束标记，不订阅事件流。
+     * </p>
+     *
+     * @param connection     目标连接，提供写出通道
+     * @param message        待写出的响应消息
+     * @param callback       写出回调，报告本轮写出的唯一结果，不能为 {@code null}
+     * @param defaultCharset 兜底字符集，文本类 Content-Type 声明缺 charset 段时补写用，不能为 {@code null}
+     */
+    public void writeHead(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback,
+                          Charset defaultCharset) {
+        write(connection, message, callback, defaultCharset, true);
+    }
+
+    /**
+     * 选择写出方并写出响应消息：路由次序与降级规则不受抑制标志影响，
+     * 抑制标志为 true 时消息体不写出，只写首部与结束标记。
+     *
+     * @param connection     目标连接，提供写出通道
+     * @param message        待写出的响应消息
+     * @param callback       写出回调，报告本轮写出的唯一结果，不能为 {@code null}
+     * @param defaultCharset 兜底字符集，不能为 {@code null}
+     * @param suppressBody   是否抑制消息体写出
+     */
+    private void write(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback,
+                       Charset defaultCharset, boolean suppressBody) {
         Objects.requireNonNull(defaultCharset, "The default charset must not be null");
         if (!message.headers().contains(CONTENT_TYPE)) {
             // 响应未携带 Content-Type：等同找不到处理器，降级写出报错页
-            writeByteMessage(connection, errorPageFallback(message, ExceptionMessageHelper.missingContentTypeMessage()), callback);
+            writeByteMessage(connection, errorPageFallback(message, ExceptionMessageHelper.missingContentTypeMessage()),
+                    callback, suppressBody);
             return;
         }
         supplementDefaultCharset(message, defaultCharset);
         if (message instanceof ByteResponseMessage byteMessage) {
-            writeByteMessage(connection, byteMessage, callback);
+            writeByteMessage(connection, byteMessage, callback, suppressBody);
             return;
         }
         MessageWriteHandler handler = null;
@@ -158,7 +197,13 @@ public class ResponseMessageWriter {
         }
         if (handler == null) {
             // 其余消息一律等同找不到处理器：降级写出报错页
-            writeByteMessage(connection, errorPageFallback(message, ExceptionMessageHelper.unsupportedWriteHandlerMessage()), callback);
+            writeByteMessage(connection, errorPageFallback(message, ExceptionMessageHelper.unsupportedWriteHandlerMessage()),
+                    callback, suppressBody);
+            return;
+        }
+        if (suppressBody) {
+            // 抑制写出不进入消息声明的写出处理器：流式与 SSE 的消息体不订阅，只写首部与结束标记
+            writeHeadOnly(connection, message, callback);
             return;
         }
         handler.write(connection, message, callback);
@@ -170,16 +215,18 @@ public class ResponseMessageWriter {
      * <p>
      * 消息头中未携带 {@code Content-Length} 时按消息体长度补齐，已携带时不覆写；
      * 分块传输声明与定长写出互斥，已携带的 {@code Transfer-Encoding} 头在写出前剔除；
-     * 消息体为空数组时跳过消息体写出，仍写出结束标记；
+     * 消息体为空数组或抑制标志为 true 时跳过消息体写出，仍写出结束标记；
      * 异步写出失败与写出通道同步抛错先关闭通道再经回调以 FINISHED 上报：
      * 失败后响应帧序已残缺，关闭通道防止半截响应与后续响应在连接复用时交错，失败链不再写结束标记。
      * </p>
      *
-     * @param connection 目标连接，提供写出通道
-     * @param message    待写出的字节响应消息
-     * @param callback   写出回调，报告本轮写出的唯一结果
+     * @param connection   目标连接，提供写出通道
+     * @param message      待写出的字节响应消息
+     * @param callback     写出回调，报告本轮写出的唯一结果
+     * @param suppressBody 是否抑制消息体写出
      */
-    private void writeByteMessage(HttpConnection connection, ByteResponseMessage message, MessageWriteHandler.Callback callback) {
+    private void writeByteMessage(HttpConnection connection, ByteResponseMessage message, MessageWriteHandler.Callback callback,
+                                  boolean suppressBody) {
         byte[] content = Optional.ofNullable(message.content()).orElse(new byte[0]);
         if (!message.headers().contains(CONTENT_LENGTH)) {
             message.headers().set(CONTENT_LENGTH, String.valueOf(content.length));
@@ -187,13 +234,44 @@ public class ResponseMessageWriter {
         message.headers().remove(TRANSFER_ENCODING);
         try {
             connection.writeHeaders(message.statusLine(), message.headers().asMap())
-                    .thenCompose(v -> content.length == 0
+                    .thenCompose(v -> suppressBody || content.length == 0
                             ? CompletableFuture.<Void>completedFuture(null)
                             : connection.write(content))
                     .thenCompose(v -> connection.finishWrite())
                     .whenComplete((v, e) -> {
                         if (e != null) {
                             // 写出失败帧序已残缺，先关闭通道防连接复用时半截响应与后续响应交错，再上报失败
+                            connection.close();
+                        }
+                        callback.onFinally(
+                                e instanceof CompletionException completion ? completion.getCause() : e,
+                                MessageWriteHandler.CallbackType.FINISHED);
+                    });
+        } catch (Throwable e) {
+            connection.close();
+            callback.onFinally(e, MessageWriteHandler.CallbackType.FINISHED);
+        }
+    }
+
+    /**
+     * 只写首部的写出方法：写出状态行与消息头后直接写出结束标记，不写出消息体。
+     * <p>
+     * 传输编码声明与无体响应互斥，写出前剔除；不补写 {@code Content-Length}——
+     * 流式响应的完整长度未知，HEAD 响应以省略该头表达。
+     * 异步写出失败与写出通道同步抛错先关闭通道再经回调以 FINISHED 上报，与字节写出同口径。
+     * </p>
+     *
+     * @param connection 目标连接，提供写出通道
+     * @param message    待写出的响应消息
+     * @param callback   写出回调，报告本轮写出的唯一结果
+     */
+    private void writeHeadOnly(HttpConnection connection, HttpResponseMessage<?> message, MessageWriteHandler.Callback callback) {
+        message.headers().remove(TRANSFER_ENCODING);
+        try {
+            connection.writeHeaders(message.statusLine(), message.headers().asMap())
+                    .thenCompose(v -> connection.finishWrite())
+                    .whenComplete((v, e) -> {
+                        if (e != null) {
                             connection.close();
                         }
                         callback.onFinally(
