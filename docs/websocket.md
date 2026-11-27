@@ -75,9 +75,7 @@ public class EchoHandler extends WebSocketHandler {
 
     @Override
     public void onClose(WebSocketSession session) {
-        if (session != null) {
-            System.out.println("closed: " + session.remoteAddress());
-        }
+        System.out.println("closed: " + session.remoteAddress());
     }
 }
 ```
@@ -91,7 +89,7 @@ public class EchoHandler extends WebSocketHandler {
 | `onBinary(session, byte[])` | 收到二进制消息，参数是完整消息内容的拷贝 |
 | `onPing(session, byte[])` | 收到 Ping 帧，默认回送一个空载荷 Pong |
 | `onPong(session, byte[])` | 收到 Pong 帧，默认不做处理 |
-| `onClose(WebSocketSession)` | 连接断开时调用；握手未完成就断开时参数可能为 `null` |
+| `onClose(WebSocketSession)` | 连接断开时调用一次，与 `onOpen` 成对：握手完成前就断开的连接两者都不回调，参数不为 `null` |
 
 `onText` 与 `onBinary` 是抽象方法，必须实现；其余方法按需覆盖。覆盖 `onPing` 后默认的自动回 Pong 不再发生，需要自己调用 `session.sendPong()`。
 
@@ -193,9 +191,7 @@ public void onText(WebSocketSession session, String content) {
 
 @Override
 public void onClose(WebSocketSession session) {
-    if (session != null) {
-        names.remove(session);
-    }
+    names.remove(session);
 }
 ```
 
@@ -223,7 +219,9 @@ public void onClose(WebSocketSession session) {
 
 ## 6. 消息线程模型
 
-入站帧不直接在 Netty 的 IO 线程上执行业务回调，而是提交给微任务执行器异步执行。默认使用非受限虚拟线程执行器：每条消息进入一个新虚拟线程，不做并发限制，也不会因资源不足而拒收。
+入站帧不直接在 Netty 的 IO 线程上执行业务回调，而是经会话级调度器提交给微任务执行器异步执行。调度器保证同一会话按到达顺序逐帧回调、同一时刻至多一个消息回调在途；不同会话之间互不排队，各自独立推进。
+
+默认使用非受限虚拟线程执行器：每条消息的处理任务进入一个新虚拟线程，任务之间不做并发限制，也不会因资源不足而拒收。在会话串行的前提下，同时在跑的消息回调数不超过连接数。
 
 需要限制消息处理并发时，可以在建造者上改用工作窃取执行器：
 
@@ -238,12 +236,15 @@ WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
 
 工作窃取模式使用本应用私有的隔离任务池，`WebSocketServerRuntime#close()` 时回收；默认的虚拟线程模式不持有可回收资源。
 
-两个线程相关的事实需要记住：
+帧到达速度快于处理速度时，尚未开始处理的消息进入该会话的待执行队列，排队上限为 32 条；达到上限后新到的帧直接丢弃，不回调业务，并记录一条告警日志。
 
-- **同一连接的消息回调不保证串行，也不保证按到达顺序执行。** 不同消息可能同时运行在不同线程上；业务要求同一会话内严格有序时，需要在处理器里自行加锁。
+三个线程相关的事实需要记住：
+
+- **同一会话的消息回调严格串行，按到达顺序执行。** 前一条回调返回后才开始下一条，业务不需要自己加锁保序；不同会话的回调可以并发，处理器是共享单例，实例字段仍须线程安全。
 - **`onOpen` 与 `onClose` 在 Netty IO 线程上回调。** 这两个回调里不要做阻塞操作，耗时逻辑应另行提交出去。
+- **`onClose` 不等待在途消息。** 连接断开时 `onClose` 立即在 IO 线程执行，此时该会话在途消息的回调可能仍在执行；仍在待执行队列中的消息直接丢弃、不再回调，已开始执行的那条照常执行完毕。
 
-`WebSocketInitChannelHandler.Builder#microTaskExecutor(...)` 还允许直接注入自定义 `MicroTaskExecutor`，属于底层用法：执行器的生命周期由注入方管理；执行器拒绝受理时，框架会释放该帧并记录一条丢弃日志，拒绝异常照常沿管道抛出。
+`WebSocketInitChannelHandler.Builder#microTaskExecutor(...)` 还允许直接注入自定义 `MicroTaskExecutor`，属于底层用法：执行器的生命周期由注入方管理；执行器拒绝受理时，该会话的在途消息与排队消息一并丢弃并归还引用，拒绝异常照常沿管道抛出。
 
 ## 7. 生命周期与关闭
 
@@ -253,9 +254,9 @@ WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
 onOpen -> onText / onBinary / onPing / onPong ... -> onClose
 ```
 
-- `onOpen` 在握手完成、会话创建之后调用。
-- 消息回调在后续任意时刻到达。
-- `onClose` 在底层 channel 进入非活动状态时调用，覆盖客户端主动关闭、网络断开、调用 `session.close()` 以及服务器关闭这几种情况。仅当握手尚未完成连接就断开时，`onClose` 的参数为 `null`，实现中需要判空。
+- `onOpen` 在握手完成、会话创建之后调用，先于该会话的任何消息回调完成。
+- 消息回调按到达顺序逐个执行，前一条回调返回后才开始下一条。
+- `onClose` 在底层 channel 进入非活动状态时调用一次，覆盖客户端主动关闭、网络断开、调用 `session.close()` 以及服务器关闭这几种情况。`onClose` 与 `onOpen` 严格成对：握手完成前就断开的连接两者都不回调，因此 `onClose` 的参数不会是 `null`。`onClose` 不等待在途消息，该会话在途消息的回调可能仍在执行。
 
 应用级资源在运行时关闭时释放：
 
@@ -329,7 +330,7 @@ public class RawHandler implements UnSafeWebSocketHandler {
 
 - **没有会话属性接口。** 连接级状态由使用方按会话自行维护；见第 4 节。
 - **处理器是单例。** 同一个运行时只有一份处理器实例，回调可能并发执行，实例字段必须线程安全。
-- **消息不保序。** 同一连接的多条消息可能并发处理；严格有序需要业务自行同步。
+- **同一会话的消息串行执行。** 到达顺序即回调顺序，业务无需加锁保序；不同会话之间并发，处理器的共享字段仍须线程安全。
 - **没有自动心跳。** 框架不会定时发送 Ping，需要保活时自行调用 `session.sendPing()`。
 - **协议参数不可配。** 建造者只开放路径、处理器与线程模型；子协议、压缩、帧长度上限等沿用 Netty `WebSocketServerProtocolHandler` 的默认配置，当前没有开放配置入口。
 - **裸帧接口不安全。** 框架不复制帧内容，引用计数与内存安全由使用方负责；除确有极致性能要求外，不建议使用 `UnSafeWebSocketHandler`。
