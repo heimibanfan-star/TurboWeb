@@ -98,8 +98,16 @@ public final class HttpCorsHandler {
         }
     }
 
-    /** 预检请求判定：方法为 OPTIONS 且携带 Access-Control-Request-Method。 */
-    private static boolean isPreflight(String method, String requestedMethod) {
+    /**
+     * 判定请求是否为 Fetch 规范定义的 CORS 预检请求：方法为 OPTIONS 且携带
+     * Access-Control-Request-Method，方法名比较不区分大小写。预检头写出分叉按本判定；
+     * 调用方亦可用它区分预检与其他 OPTIONS 请求。
+     *
+     * @param method          请求方法名，可为 null
+     * @param requestedMethod 预检请求的方法头取值，可为 null
+     * @return 是预检请求时返回 true
+     */
+    public static boolean isPreflight(String method, String requestedMethod) {
         return "OPTIONS".equalsIgnoreCase(method) && requestedMethod != null;
     }
 

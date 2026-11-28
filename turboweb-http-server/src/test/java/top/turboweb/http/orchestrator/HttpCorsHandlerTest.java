@@ -36,6 +36,16 @@ class HttpCorsHandlerTest {
     }
 
     @Test
+    void preflightPredicateRequiresOptionsAndRequestedMethod() {
+        assertTrue(HttpCorsHandler.isPreflight("OPTIONS", "GET"));
+        assertTrue(HttpCorsHandler.isPreflight("options", "GET"), "方法名比较不区分大小写");
+
+        assertFalse(HttpCorsHandler.isPreflight("GET", "GET"), "非 OPTIONS 不是预检");
+        assertFalse(HttpCorsHandler.isPreflight("OPTIONS", null), "缺 Access-Control-Request-Method 不是预检");
+        assertFalse(HttpCorsHandler.isPreflight(null, "GET"), "方法名缺失不是预检");
+    }
+
+    @Test
     void nullMessageRejected() {
         HttpCorsHandler handler = handlerWith(HttpCorsConfig.builder().build());
 

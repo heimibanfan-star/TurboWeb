@@ -49,8 +49,9 @@ import java.util.Objects;
  * <p>
  * 已实现的流程：{@link #orchestrate} 把请求任务提交到微任务执行器，
  * 任务未受理（资源耗尽、排队放弃或线程未能启动）时直接写出 HTTP 429 响应；
- * {@link #doOrchestrate} 在任务线程内执行完整编排——OPTIONS 预检不进中间件链、
- * 直接以空正文 200 携带 CORS 响应头应答；其余请求先转化为上下文的消息、
+ * {@link #doOrchestrate} 在任务线程内执行完整编排——OPTIONS 预检（携带
+ * Access-Control-Request-Method）不进中间件链、直接以空正文 200 携带 CORS 响应头应答；
+ * 其余请求（含非预检 OPTIONS）先转化为上下文的消息、
  * 按内容类型解析请求体得到内容对象，随后执行中间件链并经结果转化链产出响应消息，
  * 过程中抛出的异常交由异常处理器管理器产出处理结果后转化，响应消息统一经
  * {@link HttpCorsHandler} 写入 CORS 头后写出。两个入口都在使用前自行持有请求引用、用完归还自己持有的那一份，
@@ -157,8 +158,9 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 在当前线程执行完整编排流程：OPTIONS 请求以空正文 200
-     * 携带 CORS 响应头直接应答、不进中间件链；其余请求先装配请求消息与内容，
+     * 在当前线程执行完整编排流程：OPTIONS 预检请求（携带 Access-Control-Request-Method）
+     * 以空正文 200 携带 CORS 响应头直接应答、不进中间件链；其余请求（含非预检 OPTIONS）
+     * 先装配请求消息与内容，
      * 再执行中间件链并把结果经结果转化链转化为响应消息，
      * 链执行或转化过程中抛出的异常交由 {@link ExceptionHandlerManager#handle(Throwable)}
      * 产出处理结果后再转化；正常与异常响应消息统一交 {@link HttpCorsHandler} 写入
@@ -202,7 +204,9 @@ public class RequestOrchestrator {
         String requestedMethod = request.headers().get("Access-Control-Request-Method");
         String requestedHeaders = request.headers().get("Access-Control-Request-Headers");
         HttpResponseMessage<?> message;
-        if ("OPTIONS".equalsIgnoreCase(method)) {
+        // 仅 Fetch 定义的预检（OPTIONS 且带 Access-Control-Request-Method）由框架直接应答：
+        // 客户端发出的预检不携带凭证，进链交由鉴权中间件判定会一律拒绝、使跨域请求全面失效
+        if (HttpCorsHandler.isPreflight(method, requestedMethod)) {
             message = optionsResponse();
         } else {
             try {

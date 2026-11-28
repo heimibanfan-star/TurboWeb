@@ -141,7 +141,7 @@ public HttpResult businessError(BusinessException e) {
 | 路由命中、参数绑定、参数校验 | 是 |
 | 控制器方法 | 是 |
 | 控制器返回值的结果转化 | 是 |
-| OPTIONS 预检 | 否，直接返回 200 空响应 |
+| OPTIONS 预检（带 `Access-Control-Request-Method`） | 否，直接返回 200 空响应 |
 | CORS 头写入、响应写出 | 否 |
 | 处理器返回值的转化与写出 | 否 |
 | 虚拟线程资源耗尽产生的 429 | 否，提交阶段直接写出 |

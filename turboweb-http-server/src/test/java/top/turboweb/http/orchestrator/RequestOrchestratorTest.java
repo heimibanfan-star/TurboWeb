@@ -50,7 +50,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 配置方法 null 入参即时拒收、缺配在 build 时拒收且消息指名组件、
  * 九件齐配构建成功且重复 build 产物互不相同；以及消费流程契约——
  * 入口参数判空、中间件结果转化写出与请求释放、挂载的响应元信息不回填响应、
- * OPTIONS 预检空 200 不进链、未注册异常落 500 兜底页、路由未匹配落 404 页、
+ * OPTIONS 预检空 200 不进链、非预检 OPTIONS 与其他请求同径进链、未注册异常落 500 兜底页、路由未匹配落 404 页、
  * 注册处理器返回值透传写出、异常响应同样带 CORS 头、
  * CORS 头装配失败按无 CORS 头降级写出而不阻断写出、提交被拒写出 429 并释放请求、
  * 会话缺失与线程创建失败同样在异常抛出前释放请求；
@@ -472,7 +472,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = orchestratorWithChainAndManager(
                 chain, new ScopeRecordingSessionManager(events));
         EmbeddedChannel channel = new EmbeddedChannel();
-        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
+        FullHttpRequest request = preflightRequest("https://a.com", "GET", null);
 
         orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
 
@@ -499,6 +499,83 @@ class RequestOrchestratorTest {
         assertEquals("3600", head.headers().get("Access-Control-Max-Age"));
         assertArrayEquals(new byte[0], readBody(channel), "预检空正文");
         assertEquals(1, request.refCnt(), "预检路径同样只归还编排器自持的引用");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void bareOptionsEntersChainAndWritesChainResult() {
+        FixedResultMiddleware chain = new FixedResultMiddleware("must-be-written");
+        RequestOrchestrator orchestrator = flowOrchestrator(chain, new ExceptionHandlerManager(Set.of()));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
+
+        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(chain.invoked().get(), "非预检 OPTIONS 与其他请求同径进中间件链");
+        HttpResponse head = readHead(channel);
+        assertEquals(HttpResponseStatus.OK, head.getStatus());
+        assertFalse(head.headers().contains("Access-Control-Allow-Methods"), "非预检 OPTIONS 不按预检写允许方法");
+        assertFalse(head.headers().contains("Access-Control-Max-Age"), "非预检 OPTIONS 不写预检缓存时长");
+        assertEquals("must-be-written", new String(readBody(channel), StandardCharsets.UTF_8), "链结果照常写出");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void optionsWithOriginButNoRequestedMethodWritesActualCorsHeaders() {
+        FixedResultMiddleware chain = new FixedResultMiddleware("must-be-written");
+        RequestOrchestrator orchestrator = flowOrchestrator(chain, new ExceptionHandlerManager(Set.of()));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
+
+        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+
+        HttpResponse head = readHead(channel);
+        assertEquals("https://a.com", head.headers().get("Access-Control-Allow-Origin"),
+                "带 Origin 的非预检 OPTIONS 按实际响应写允许来源");
+        assertEquals("Content-Disposition", head.headers().get("Access-Control-Expose-Headers"),
+                "非预检 OPTIONS 按实际响应写可暴露响应头");
+        assertTrue(head.headers().getAll("Vary").contains("Origin"), "回声来源声明 Vary: Origin");
+        assertFalse(head.headers().contains("Access-Control-Allow-Headers"), "非预检 OPTIONS 不写允许请求头");
+        readBody(channel);
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void optionsWithoutOriginEntersChainAsOrdinaryRequest() {
+        FixedResultMiddleware chain = new FixedResultMiddleware("must-be-written");
+        RequestOrchestrator orchestrator = flowOrchestrator(chain, new ExceptionHandlerManager(Set.of()));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, null);
+
+        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(chain.invoked().get(), "无 Origin 的 OPTIONS 同样进链");
+        HttpResponse head = readHead(channel);
+        assertFalse(head.headers().contains("Access-Control-Allow-Origin"), "非跨域请求不写 CORS 头");
+        readBody(channel);
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void bareOptionsChainFailureFallsToExceptionHandlerStillWithCors() {
+        ThrowingMiddleware chain = new ThrowingMiddleware(new IllegalStateException("blocked by middleware"));
+        RequestOrchestrator orchestrator = flowOrchestrator(chain, new ExceptionHandlerManager(Set.of()));
+        EmbeddedChannel channel = new EmbeddedChannel();
+        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
+
+        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+
+        HttpResponse head = readHead(channel);
+        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, head.getStatus(),
+                "非预检 OPTIONS 在链内失败同样经异常处理器兜底");
+        assertEquals("https://a.com", head.headers().get("Access-Control-Allow-Origin"),
+                "异常响应同样写出 CORS 头");
+        assertFalse(head.headers().contains("Access-Control-Max-Age"), "兜底响应不按预检处理");
+        readBody(channel);
         request.release();
         drainOutbound(channel);
     }
