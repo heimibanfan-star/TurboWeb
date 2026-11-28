@@ -167,14 +167,18 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 
 | 属性 | 默认值 | 说明 |
 | --- | --- | --- |
-| `allowedOrigins` | `["*"]` | 允许的来源。通配项放行任意来源，否则要求精确相等 |
-| `allowedMethods` | `["GET", "POST", "PUT", "DELETE"]` | 允许的方法，通配时写 `*` |
-| `allowedHeaders` | `["*"]` | 允许的请求头，通配时写 `*` |
-| `exposedHeaders` | `["Content-Disposition"]` | 允许浏览器读取的响应头 |
+| `allowedOrigins` | `["*"]` | 允许的来源。通配项放行任意来源，否则要求精确相等；开启凭证时必须为显式列表 |
+| `allowedMethods` | `["GET", "POST", "PUT", "DELETE"]` | 允许的方法；通配时按预检请求回显实际方法 |
+| `allowedHeaders` | `["*"]` | 允许的请求头；通配时按预检请求回显实际头列表 |
+| `exposedHeaders` | `["Content-Disposition"]` | 允许浏览器读取的响应头；开启凭证时不得为通配 |
 | `allowCredentials` | `false` | 是否允许携带 Cookie 等凭证 |
-| `maxAge` | `3600` | 预检结果缓存时间，秒 |
+| `maxAge` | `3600` | 预检结果缓存时间，秒，不得为负 |
 
-来源通过校验时，响应写出的 `Access-Control-Allow-Origin` 是请求的实际来源，不是字面量 `*`。来源不在白名单内时不写允许来源、方法、请求头等头。`allowCredentials` 为 `true` 时先写 `Access-Control-Allow-Credentials: true`；如果请求来源恰好是字面量 `*`，按规范整体跳过，不写任何 CORS 头。
+请求没有 `Origin` 头（非跨域请求）或来源不在白名单内时，不写任何 CORS 头。来源通过校验时，`Access-Control-Allow-Origin` 回声请求的实际来源，不是字面量 `*`，并写出 `Vary: Origin`。
+
+预检请求（`OPTIONS` 且带 `Access-Control-Request-Method`）另外写出 `Access-Control-Allow-Methods`、`Access-Control-Allow-Headers` 与 `Access-Control-Max-Age`：方法、请求头配置为通配时，回显预检请求里的实际方法与请求头（逐项过滤非法取值与字面 `*`），否则写配置列表；这两个允许头只在预检响应里出现。非预检响应只写 `Access-Control-Expose-Headers`，配置为通配且未开启凭证时写 `*`，否则写具体列表。
+
+`allowCredentials` 为 `true` 时写 `Access-Control-Allow-Credentials: true`，且 `allowedOrigins` 与 `exposedHeaders` 不得含通配项，构建配置时即拒绝——Fetch 规范不承认 `*` 与凭证的组合，字面 `*` 只会静默失效。请求来源恰好是字面量 `*` 时按规范整体跳过，不写任何 CORS 头。回显实际来源或预检请求头的响应同时声明对应的 `Vary`，避免被共享缓存串源。
 
 CORS 头的写出时机与 OPTIONS 预检的处理见[响应体系](./response.md)。
 

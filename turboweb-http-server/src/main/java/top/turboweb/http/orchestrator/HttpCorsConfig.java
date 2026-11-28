@@ -12,15 +12,22 @@ import java.util.regex.Pattern;
  * 无修改入口，列表属性以不可变列表防御拷贝——构建之后外部列表再变更不影响产物。
  * </p>
  * <p>
- * 通配语义：来源、方法、请求头列表中的通配项 * 匹配任意对应值，
+ * 通配语义：来源、方法、请求头、可暴露响应头列表中的通配项 * 匹配任意对应值，
  * 由 {@link #isAnyOrigin()} 等判定与 {@link #isAllowedOrigin(String)} 匹配提供，
  * 供 CORS 响应环节消费；响应头的写出形态由消费方决定，本类只存值。
+ * </p>
+ * <p>
+ * 允许携带凭证时，来源与可暴露响应头不得配置通配项：Fetch 规范不承认 * 与凭证的组合，
+ * 浏览器会把 * 当作字面值，该组合只会静默失效；构建期直接拒收。
  * </p>
  */
 public class HttpCorsConfig {
 
     /** 通配项：匹配任意对应值。 */
     private static final String WILDCARD = "*";
+
+    /** 方法名与头名的合法形态：RFC 9110 token 字符集，含通配项星号。 */
+    private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+\\-.^_`|~0-9A-Za-z]+");
 
     private final List<String> allowedOrigins;
     private final List<String> allowedMethods;
@@ -41,6 +48,17 @@ public class HttpCorsConfig {
         this.exposedHeaders = builder.exposedHeaders;
         this.allowCredentials = builder.allowCredentials;
         this.maxAge = builder.maxAge;
+    }
+
+    /**
+     * 判定取值是否为 RFC 9110 定义的方法名或头名 token。
+     * 供配置期校验与预检请求回显共用，两处字符集保持一致。
+     *
+     * @param value 待判定取值
+     * @return 合法 token 返回 true；null 或含非法字符返回 false
+     */
+    static boolean isToken(String value) {
+        return value != null && TOKEN.matcher(value).matches();
     }
 
     /**
@@ -116,9 +134,6 @@ public class HttpCorsConfig {
      */
     public static class Builder {
 
-        /** 方法名与头名的合法形态：RFC 9110 token 字符集，含通配项星号。 */
-        private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+\\-.^_`|~0-9A-Za-z]+");
-
         private List<String> allowedOrigins = List.of(WILDCARD);
         private List<String> allowedMethods = List.of("GET", "POST", "PUT", "DELETE");
         private List<String> allowedHeaders = List.of(WILDCARD);
@@ -189,7 +204,7 @@ public class HttpCorsConfig {
         private static List<String> copyOfTokens(List<String> values, String attribute) {
             List<String> copy = List.copyOf(Objects.requireNonNull(values, attribute + " must not be null"));
             for (String value : copy) {
-                if (!TOKEN.matcher(value).matches()) {
+                if (!isToken(value)) {
                     throw new IllegalArgumentException(attribute + " contains an invalid token: " + value);
                 }
             }
@@ -197,11 +212,25 @@ public class HttpCorsConfig {
         }
 
         /**
-         * 产出不可变配置对象。
+         * 产出不可变配置对象：校验缓存时长非负，以及凭证模式与通配项的组合合法性。
          *
          * @return 以当前收集值装配的新配置
+         * @throws IllegalArgumentException 缓存时长为负，或开启凭证时来源、可暴露响应头含通配项
          */
         public HttpCorsConfig build() {
+            if (maxAge < 0) {
+                throw new IllegalArgumentException("maxAge must be >= 0");
+            }
+            if (allowCredentials) {
+                if (allowedOrigins.contains(WILDCARD)) {
+                    throw new IllegalArgumentException(
+                            "allowedOrigins must not contain * when allowCredentials is true");
+                }
+                if (exposedHeaders.contains(WILDCARD)) {
+                    throw new IllegalArgumentException(
+                            "exposedHeaders must not contain * when allowCredentials is true");
+                }
+            }
             return new HttpCorsConfig(this);
         }
     }

@@ -127,6 +127,21 @@ class RequestOrchestratorTest {
         return requestWith(HttpMethod.GET, origin);
     }
 
+    /**
+     * 创建跨域预检请求：OPTIONS 携带 Origin 与 Access-Control-Request-Method，
+     * requestedHeaders 非 null 时一并携带 Access-Control-Request-Headers。
+     */
+    private static FullHttpRequest preflightRequest(String origin, String requestedMethod, String requestedHeaders) {
+        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, origin);
+        if (requestedMethod != null) {
+            request.headers().set("Access-Control-Request-Method", requestedMethod);
+        }
+        if (requestedHeaders != null) {
+            request.headers().set("Access-Control-Request-Headers", requestedHeaders);
+        }
+        return request;
+    }
+
     /** 构建空正文 200 字节响应消息：携带 text/html 内容类型以满足写出门禁。 */
     private static ByteResponseMessage newResponse() {
         ByteResponseMessage message = new ByteResponseMessage(StatusLine.OK, new byte[0]);
@@ -321,31 +336,34 @@ class RequestOrchestratorTest {
     }
 
     @Test
-    void wildcardDefaultWritesAllCorsHeaders() {
+    void actualResponseWritesOriginExposeAndVaryOnly() {
         RequestOrchestrator orchestrator = orchestratorWith(HttpCorsConfig.builder().build());
         ByteResponseMessage response = newResponse();
 
         orchestrator.handleCorsHeaders(requestWithOrigin("https://a.com"), response);
 
         assertEquals("https://a.com", response.headers().get("Access-Control-Allow-Origin"), "通配配置回声实际来源");
-        assertEquals("GET,POST,PUT,DELETE", response.headers().get("Access-Control-Allow-Methods"), "方法列表逗号 join");
-        assertEquals("*", response.headers().get("Access-Control-Allow-Headers"), "请求头通配写字面星号");
         assertEquals("Content-Disposition", response.headers().get("Access-Control-Expose-Headers"));
-        assertEquals("3600", response.headers().get("Access-Control-Max-Age"));
+        assertFalse(response.headers().contains("Access-Control-Allow-Methods"), "非预检不写允许方法");
+        assertFalse(response.headers().contains("Access-Control-Allow-Headers"), "非预检不写允许请求头");
+        assertFalse(response.headers().contains("Access-Control-Max-Age"), "非预检不写预检缓存时长");
         assertFalse(response.headers().contains("Access-Control-Allow-Credentials"), "默认不允许携带凭证");
+        assertTrue(response.headers().values("Vary").contains("Origin"), "回声实际来源必须声明 Vary: Origin");
     }
 
     @Test
-    void absentOrEmptyOriginFallsBackToNullLiteral() {
+    void absentOrEmptyOriginWritesNoCorsHeaders() {
         RequestOrchestrator orchestrator = orchestratorWith(HttpCorsConfig.builder().build());
 
         ByteResponseMessage absent = newResponse();
         orchestrator.handleCorsHeaders(requestWithOrigin(null), absent);
-        assertEquals("null", absent.headers().get("Access-Control-Allow-Origin"), "无 Origin 头回落字面 null");
+        assertFalse(absent.headers().contains("Access-Control-Allow-Origin"), "无 Origin 头不是跨域请求，不写允许来源");
+        assertFalse(absent.headers().contains("Vary"), "非跨域请求不写 Vary");
 
         ByteResponseMessage empty = newResponse();
         orchestrator.handleCorsHeaders(requestWithOrigin(""), empty);
-        assertEquals("null", empty.headers().get("Access-Control-Allow-Origin"), "空 Origin 头同样回落字面 null");
+        assertFalse(empty.headers().contains("Access-Control-Allow-Origin"), "空 Origin 头同样不写允许来源");
+        assertFalse(empty.headers().contains("Vary"), "空 Origin 头不写 Vary");
     }
 
     @Test
@@ -358,10 +376,12 @@ class RequestOrchestratorTest {
         ByteResponseMessage allowed = newResponse();
         orchestrator.handleCorsHeaders(requestWithOrigin("https://a.com"), allowed);
         assertEquals("https://a.com", allowed.headers().get("Access-Control-Allow-Origin"), "白名单内来源回声放行");
+        assertTrue(allowed.headers().values("Vary").contains("Origin"));
 
         ByteResponseMessage rejected = newResponse();
         orchestrator.handleCorsHeaders(requestWithOrigin("https://evil.com"), rejected);
         assertNull(rejected.headers().get("Access-Control-Allow-Origin"), "白名单外来源不写放行头");
+        assertFalse(rejected.headers().contains("Vary"), "白名单外来源不写 Vary");
         assertFalse(rejected.headers().contains("Access-Control-Max-Age"), "白名单外来源任何 CORS 头都不写");
     }
 
@@ -375,13 +395,19 @@ class RequestOrchestratorTest {
                 .handleCorsHeaders(requestWithOrigin("https://a.com"), echoed);
         assertEquals("true", echoed.headers().get("Access-Control-Allow-Credentials"));
         assertEquals("https://a.com", echoed.headers().get("Access-Control-Allow-Origin"), "凭证模式下回声精确来源");
+        assertEquals("Content-Disposition", echoed.headers().get("Access-Control-Expose-Headers"));
+        assertTrue(echoed.headers().values("Vary").contains("Origin"));
 
         // 凭证开启且来源为字面星号：CORS 标准禁止组合，整体跳过不写任何头
         ByteResponseMessage star = newResponse();
-        orchestratorWith(HttpCorsConfig.builder().allowCredentials(true).build())
+        orchestratorWith(HttpCorsConfig.builder()
+                .allowedOrigins(List.of("https://a.com"))
+                .allowCredentials(true)
+                .build())
                 .handleCorsHeaders(requestWithOrigin("*"), star);
         assertFalse(star.headers().contains("Access-Control-Allow-Credentials"), "凭证与字面星号组合整体跳过");
         assertNull(star.headers().get("Access-Control-Allow-Origin"));
+        assertFalse(star.headers().contains("Vary"));
 
         ByteResponseMessage denied = newResponse();
         orchestratorWith(HttpCorsConfig.builder()
@@ -389,26 +415,176 @@ class RequestOrchestratorTest {
                 .allowCredentials(true)
                 .build())
                 .handleCorsHeaders(requestWithOrigin("https://evil.com"), denied);
-        assertEquals("true", denied.headers().get("Access-Control-Allow-Credentials"), "凭证头先于放行门写出");
+        assertFalse(denied.headers().contains("Access-Control-Allow-Credentials"), "来源未过放行门不写凭证头");
         assertNull(denied.headers().get("Access-Control-Allow-Origin"), "来源未过放行门不写放行头");
+        assertFalse(denied.headers().contains("Vary"));
     }
 
     @Test
-    void wildcardListsRenderLiteralStarAndMaxAgeConverted() {
+    void preflightWithWildcardListsEchoesRequestValues() {
         HttpCorsConfig config = HttpCorsConfig.builder()
                 .allowedMethods(List.of("*"))
-                .allowedHeaders(List.of("X-Token", "X-Other"))
-                .exposedHeaders(List.of("*"))
+                .allowedHeaders(List.of("*"))
                 .maxAge(600)
+                .build();
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "PATCH", "Authorization, X-Token"), response);
+
+        assertEquals("https://a.com", response.headers().get("Access-Control-Allow-Origin"));
+        assertEquals("PATCH", response.headers().get("Access-Control-Allow-Methods"), "通配方法回显预检请求的方法");
+        assertEquals("Authorization,X-Token", response.headers().get("Access-Control-Allow-Headers"),
+                "通配请求头回显预检请求的头列表并归一空白");
+        assertEquals("600", response.headers().get("Access-Control-Max-Age"), "maxAge 数值转串");
+        assertFalse(response.headers().contains("Access-Control-Expose-Headers"), "预检不写可暴露响应头");
+        List<String> vary = response.headers().values("Vary");
+        assertTrue(vary.contains("Origin"));
+        assertTrue(vary.contains("Access-Control-Request-Method"));
+        assertTrue(vary.contains("Access-Control-Request-Headers"));
+    }
+
+    @Test
+    void preflightWithExplicitListsWritesConfiguredValues() {
+        HttpCorsConfig config = HttpCorsConfig.builder()
+                .allowedMethods(List.of("GET", "PUT"))
+                .allowedHeaders(List.of("X-Token", "Content-Type"))
+                .maxAge(600)
+                .build();
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "GET", "X-Token"), response);
+
+        assertEquals("GET,PUT", response.headers().get("Access-Control-Allow-Methods"), "显式方法列表逗号 join");
+        assertEquals("X-Token,Content-Type", response.headers().get("Access-Control-Allow-Headers"),
+                "显式请求头列表逗号 join");
+        assertEquals("600", response.headers().get("Access-Control-Max-Age"));
+    }
+
+    @Test
+    void preflightWithCredentialsEchoesAuthorization() {
+        HttpCorsConfig config = HttpCorsConfig.builder()
+                .allowedOrigins(List.of("https://a.com"))
+                .allowedMethods(List.of("*"))
+                .allowedHeaders(List.of("*"))
+                .allowCredentials(true)
+                .build();
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "GET", "authorization"), response);
+
+        assertEquals("true", response.headers().get("Access-Control-Allow-Credentials"));
+        assertEquals("authorization", response.headers().get("Access-Control-Allow-Headers"),
+                "凭证模式下 Authorization 必须显式出现在允许列表");
+    }
+
+    @Test
+    void preflightEchoFiltersInvalidTokensAndWildcard() {
+        HttpCorsConfig config = HttpCorsConfig.builder()
+                .allowedMethods(List.of("*"))
+                .allowedHeaders(List.of("*"))
+                .build();
+
+        ByteResponseMessage filtered = newResponse();
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "GE T", "X-A, *, Bad Header, X-A"), filtered);
+        assertFalse(filtered.headers().contains("Access-Control-Allow-Methods"), "非法方法不回显");
+        assertEquals("X-A", filtered.headers().get("Access-Control-Allow-Headers"),
+                "非法 token 与字面星号被丢弃，重复项去重");
+        assertEquals("3600", filtered.headers().get("Access-Control-Max-Age"), "预检缓存时长照常写出");
+
+        ByteResponseMessage star = newResponse();
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "*", "*"), star);
+        assertFalse(star.headers().contains("Access-Control-Allow-Methods"), "字面星号方法不回显");
+        assertFalse(star.headers().contains("Access-Control-Allow-Headers"), "字面星号请求头不回显");
+    }
+
+    @Test
+    void preflightWithoutRequestedHeadersOmitsAllowHeaders() {
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(HttpCorsConfig.builder().build()).handleCorsHeaders(
+                preflightRequest("https://a.com", "GET", null), response);
+
+        assertEquals("GET,POST,PUT,DELETE", response.headers().get("Access-Control-Allow-Methods"),
+                "默认方法为显式列表");
+        assertFalse(response.headers().contains("Access-Control-Allow-Headers"),
+                "预检未请求自定义头时不写允许请求头");
+    }
+
+    @Test
+    void nonPreflightRequestWithRequestHeadersTreatedAsActualResponse() {
+        FullHttpRequest request = requestWithOrigin("https://a.com");
+        request.headers().set("Access-Control-Request-Method", "GET");
+        request.headers().set("Access-Control-Request-Headers", "X-Token");
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(HttpCorsConfig.builder().build()).handleCorsHeaders(request, response);
+
+        assertEquals("Content-Disposition", response.headers().get("Access-Control-Expose-Headers"));
+        assertFalse(response.headers().contains("Access-Control-Allow-Methods"), "非 OPTIONS 不按预检处理");
+        assertFalse(response.headers().contains("Access-Control-Allow-Headers"));
+        assertFalse(response.headers().contains("Access-Control-Max-Age"));
+    }
+
+    @Test
+    void emptyExplicitListsOmitCorrespondingHeaders() {
+        HttpCorsConfig config = HttpCorsConfig.builder()
+                .allowedMethods(List.of())
+                .allowedHeaders(List.of())
+                .exposedHeaders(List.of())
+                .build();
+
+        ByteResponseMessage preflight = newResponse();
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "GET", "X-Token"), preflight);
+        assertFalse(preflight.headers().contains("Access-Control-Allow-Methods"), "空方法列表不写该头");
+        assertFalse(preflight.headers().contains("Access-Control-Allow-Headers"), "空请求头列表不写该头");
+        assertEquals("3600", preflight.headers().get("Access-Control-Max-Age"));
+
+        ByteResponseMessage actual = newResponse();
+        orchestratorWith(config).handleCorsHeaders(requestWithOrigin("https://a.com"), actual);
+        assertFalse(actual.headers().contains("Access-Control-Expose-Headers"), "空暴露头列表不写该头");
+    }
+
+    @Test
+    void wildcardExposeHeadersWrittenWhenCredentialsOff() {
+        HttpCorsConfig config = HttpCorsConfig.builder()
+                .exposedHeaders(List.of("*"))
                 .build();
         ByteResponseMessage response = newResponse();
 
         orchestratorWith(config).handleCorsHeaders(requestWithOrigin("https://a.com"), response);
 
-        assertEquals("*", response.headers().get("Access-Control-Allow-Methods"), "方法通配写字面星号");
-        assertEquals("X-Token,X-Other", response.headers().get("Access-Control-Allow-Headers"), "精确请求头逗号 join");
-        assertEquals("*", response.headers().get("Access-Control-Expose-Headers"), "暴露头通配写字面星号");
-        assertEquals("600", response.headers().get("Access-Control-Max-Age"), "maxAge 数值转串");
+        assertEquals("*", response.headers().get("Access-Control-Expose-Headers"),
+                "未开启凭证时暴露头通配合法");
+    }
+
+    @Test
+    void zeroMaxAgeWrittenOnPreflight() {
+        HttpCorsConfig config = HttpCorsConfig.builder().maxAge(0).build();
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(config).handleCorsHeaders(
+                preflightRequest("https://a.com", "GET", null), response);
+
+        assertEquals("0", response.headers().get("Access-Control-Max-Age"), "0 秒合法，表示不缓存");
+    }
+
+    @Test
+    void wildcardOriginValueEchoedWhenCredentialsOff() {
+        ByteResponseMessage response = newResponse();
+
+        orchestratorWith(HttpCorsConfig.builder().build())
+                .handleCorsHeaders(requestWithOrigin("*"), response);
+
+        assertEquals("*", response.headers().get("Access-Control-Allow-Origin"),
+                "未开启凭证时字面星号来源按普通来源回声");
+        assertEquals("Content-Disposition", response.headers().get("Access-Control-Expose-Headers"));
+        assertFalse(response.headers().contains("Access-Control-Allow-Credentials"));
     }
 
     @Test
@@ -575,7 +751,7 @@ class RequestOrchestratorTest {
         FixedResultMiddleware chain = new FixedResultMiddleware("must-not-be-written");
         RequestOrchestrator orchestrator = flowOrchestrator(chain, new ExceptionHandlerManager(Set.of()));
         EmbeddedChannel channel = new EmbeddedChannel();
-        FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
+        FullHttpRequest request = preflightRequest("https://a.com", "GET", "X-Token");
 
         orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
 
@@ -584,6 +760,7 @@ class RequestOrchestratorTest {
         assertEquals(HttpResponseStatus.OK, head.getStatus(), "预检直接回 200");
         assertEquals("0", head.headers().get("Content-Length"), "预检空正文");
         assertEquals("https://a.com", head.headers().get("Access-Control-Allow-Origin"), "预检写出 CORS 头");
+        assertEquals("GET,POST,PUT,DELETE", head.headers().get("Access-Control-Allow-Methods"));
         assertEquals("3600", head.headers().get("Access-Control-Max-Age"));
         assertArrayEquals(new byte[0], readBody(channel), "预检空正文");
         assertEquals(1, request.refCnt(), "预检路径同样只归还编排器自持的引用");

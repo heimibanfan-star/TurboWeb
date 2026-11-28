@@ -234,7 +234,7 @@ SSE 的响应头由发射器固定为 `text/event-stream`、`no-cache`、`keep-a
 
 1. 中间件链与控制器产出返回值，非响应消息的返回值装配为响应消息；
 2. 编排器为正常执行链产出的响应追加 `Set-Cookie`，包括 `ctx.cookies()` 里的 Cookie 与新建或路径变更的会话 `JSESSIONID`；
-3. 编排器按 `HttpCorsConfig` 写 CORS 响应头，错误响应与 OPTIONS 响应同样处理；
+3. 编排器按 `HttpCorsConfig` 写 CORS 响应头（预检响应写允许方法、允许请求头与缓存时长，实际响应写可暴露响应头），错误响应与 OPTIONS 响应同样处理；
 4. 响应消息写出器按消息类型路由写出，同一条连接上的响应按序列定序，写出失败自动关闭通道。
 
 字符集规则：
@@ -261,7 +261,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 
 响应正文的编码恒取这个配置，与请求头声明无关：`Accept-Charset` 不参与，请求体声明的 charset 只用于请求侧解码。
 
-OPTIONS 请求由框架直接返回 200 空响应，不进入路由匹配，也不经过中间件，但仍会写 CORS 头。CORS 各项默认值与白名单的写法见[框架参数调整](./config.md)。
+OPTIONS 请求由框架直接返回 200 空响应，不进入路由匹配，也不经过中间件，但仍会写 CORS 头；带 `Access-Control-Request-Method` 的预检请求同时写出允许方法、允许请求头与预检缓存时长。CORS 各项默认值与白名单的写法见[框架参数调整](./config.md)。
 
 ## 10. 出错时的响应
 
