@@ -17,6 +17,7 @@ import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.middleware.NoopMiddleware;
 import top.turboweb.http.orchestrator.ExceptionHandlerManager;
 import top.turboweb.http.orchestrator.HttpCorsConfig;
+import top.turboweb.http.orchestrator.HttpCorsHandler;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
 import top.turboweb.http.orchestrator.parser.HttpContentParser;
@@ -346,8 +347,9 @@ class HttpServerRuntimeTest {
                 .build();
 
         RequestOrchestrator orchestrator = orchestratorOf(runtime);
-        assertSame(corsConfig, componentOf(orchestrator, "corsConfig"),
-                "用户传入的cors配置原样进入编排器");
+        HttpCorsHandler corsHandler = (HttpCorsHandler) componentOf(orchestrator, "corsHandler");
+        assertSame(corsConfig, fieldOf(corsHandler, "corsConfig"),
+                "用户传入的cors配置原样交由编排器的cors响应头处理器持有");
         ExceptionHandlerManager exceptionHandlerManager =
                 (ExceptionHandlerManager) componentOf(orchestrator, "exceptionHandlerManager");
         assertNotNull(exceptionHandlerManager, "异常处理器管理器由构建期装配进入编排器");
@@ -389,7 +391,7 @@ class HttpServerRuntimeTest {
                 .build();
         RequestOrchestrator orchestrator = orchestratorOf(runtime);
         for (String component : List.of("middleware", "microTaskExecutor", "responseMessageWriter",
-                "resultToMessageHandler", "corsConfig", "exceptionHandlerManager",
+                "resultToMessageHandler", "corsHandler", "exceptionHandlerManager",
                 "sessionManagerHolder", "defaultCharset", "contentParserManager")) {
             assertNotNull(componentOf(orchestrator, component), "九组件之 " + component + " 装配后不可为null");
         }
@@ -398,8 +400,8 @@ class HttpServerRuntimeTest {
                 "默认配置未启用限流，非受限实现不设资源上限");
         assertFalse(((VirtualThreadMicroTaskExecutor) componentOf(orchestrator, "microTaskExecutor")).isLimited(),
                 "默认配置未启用限流，虚拟线程资源为非受限实现");
-        assertTrue(((HttpCorsConfig) componentOf(orchestrator, "corsConfig")).isAnyOrigin(),
-                "cors配置默认取通配配置");
+        assertTrue(((HttpCorsConfig) fieldOf(componentOf(orchestrator, "corsHandler"), "corsConfig"))
+                        .isAnyOrigin(), "cors配置默认取通配配置");
         assertEquals(java.nio.charset.StandardCharsets.UTF_8, componentOf(orchestrator, "defaultCharset"),
                 "缺省字符集默认取UTF-8并装入编排器");
         runtime.close();

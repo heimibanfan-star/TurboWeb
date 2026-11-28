@@ -32,11 +32,8 @@ import top.turboweb.server.runtime.ResourceManager;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 /**
  * 请求编排器：以建造者装配九个协作组件——中间件链、微任务执行器、
@@ -55,8 +52,8 @@ import java.util.stream.Collectors;
  * {@link #doOrchestrate} 在任务线程内执行完整编排——OPTIONS 预检不进中间件链、
  * 直接以空正文 200 携带 CORS 响应头应答；其余请求先转化为上下文的消息、
  * 按内容类型解析请求体得到内容对象，随后执行中间件链并经结果转化链产出响应消息，
- * 过程中抛出的异常交由异常处理器管理器产出处理结果后转化，响应消息统一经 CORS
- * 来源处理后写出。两个入口都在使用前自行持有请求引用、用完归还自己持有的那一份，
+ * 过程中抛出的异常交由异常处理器管理器产出处理结果后转化，响应消息统一经
+ * {@link HttpCorsHandler} 写入 CORS 头后写出。两个入口都在使用前自行持有请求引用、用完归还自己持有的那一份，
  * 不触碰调用方的引用：经 {@link #orchestrate} 提交时先 retain 自持，再由微任务执行器的
  * 收尾回调在每次提交的收尾处统一归还——任务执行完毕与任务未受理两种收尾
  * 必然触发且仅触发一次，未受理路径在回调内先写出 429 再归还；直接调用
@@ -64,7 +61,6 @@ import java.util.stream.Collectors;
  * 请求方法、URI 与来源头在流程入口快照，链执行后写 CORS 头与请求日志只读快照。
  * 写出回调在写出正常结束时以 DEBUG 级打印请求日志（方法、URI、耗时、写出成败），
  * 展示与否由日志级别控制，响应被忽略的长生命周期写出不记录。
- * {@link #handleCorsHeaders} 亦可独立调用。
  * </p>
  * <p><b>线程安全性：</b>实例设计为单例共享，可在任意线程调用。</p>
  */
@@ -80,8 +76,8 @@ public class RequestOrchestrator {
     private final ResponseMessageWriter responseMessageWriter;
     /** 结果转化处理器，把业务返回值装配为响应消息。 */
     private final ResultToMessageHandler resultToMessageHandler;
-    /** CORS 不可变配置，来源处理流程的判定依据。 */
-    private final HttpCorsConfig corsConfig;
+    /** CORS 响应头处理器，按配置的判定规则为响应消息写入 CORS 头。 */
+    private final HttpCorsHandler corsHandler;
     /** 异常处理器管理器，按异常类型匹配处理器产出处理结果。 */
     private final ExceptionHandlerManager exceptionHandlerManager;
     /** 会话管理器持有者，构建请求上下文时提供会话存储。 */
@@ -103,7 +99,7 @@ public class RequestOrchestrator {
         this.microTaskExecutor = builder.resourceManager.getBuiltinResource(ResourceNames.MICRO_TASK_EXECUTOR, MicroTaskExecutor.class);
         this.responseMessageWriter = builder.responseMessageWriter;
         this.resultToMessageHandler = builder.resultToMessageHandler;
-        this.corsConfig = builder.corsConfig;
+        this.corsHandler = new HttpCorsHandler(builder.corsConfig);
         this.exceptionHandlerManager = builder.exceptionHandlerManager;
         this.sessionManagerHolder = builder.sessionManagerHolder;
         this.defaultCharset = builder.defaultCharset;
@@ -165,9 +161,9 @@ public class RequestOrchestrator {
      * 携带 CORS 响应头直接应答、不进中间件链；其余请求先装配请求消息与内容，
      * 再执行中间件链并把结果经结果转化链转化为响应消息，
      * 链执行或转化过程中抛出的异常交由 {@link ExceptionHandlerManager#handle(Throwable)}
-     * 产出处理结果后再转化；正常与异常响应消息统一经 CORS 来源处理写出 CORS 头后交
-     * {@link ResponseMessageWriter#write} 写出；CORS 头装配同步抛出时只记日志，
-     * 响应按无 CORS 头降级写出，不阻断写出。请求引用由本入口使用前 retain 自持、
+     * 产出处理结果后再转化；正常与异常响应消息统一交 {@link HttpCorsHandler} 写入
+     * CORS 头后交 {@link ResponseMessageWriter#write} 写出；CORS 头装配失败由处理器
+     * 降级为不写头，不阻断写出。请求引用由本入口使用前 retain 自持、
      * 链执行期间保持有效，在响应写出后的收尾处统一归还这一份，预检、正常与异常路径
      * 共用同一归还点；调用方的引用不受影响，由调用方自行归还。请求方法、URI 与来源头
      * 在流程入口快照，链执行后写 CORS 头与请求日志只读快照。
@@ -216,12 +212,7 @@ public class RequestOrchestrator {
                 message = resultToMessageHandler.convert(handled, defaultCharset);
             }
         }
-        try {
-            handleCorsHeaders(method, origin, requestedMethod, requestedHeaders, message);
-        } catch (Throwable corsFailure) {
-            // CORS 头装配失败不阻断写出：配置问题只记账，响应按无 CORS 头降级写出
-            log.warn("CORS header assembly failed, response written without CORS headers", corsFailure);
-        }
+        corsHandler.handle(method, origin, requestedMethod, requestedHeaders, message);
         writeMessage(method, uri, HttpMethod.HEAD == request.method(), startTime, connectSession, message);
     }
 
@@ -253,23 +244,6 @@ public class RequestOrchestrator {
         } else {
             responseMessageWriter.write(connectSession, message, callback, defaultCharset);
         }
-    }
-
-    /**
-     * CORS 来源处理：从请求读取来源与预检请求头后，按
-     * {@link #handleCorsHeaders(String, String, String, String, HttpResponseMessage)} 的口径
-     * 写出 CORS 响应头。
-     *
-     * @param request 请求对象，用于读取 Origin 与两个预检请求头
-     * @param message 响应消息，CORS 头直接写入其消息头实体
-     */
-    public void handleCorsHeaders(FullHttpRequest request, HttpResponseMessage<?> message) {
-        handleCorsHeaders(
-                request.method().name(),
-                request.headers().get("Origin"),
-                request.headers().get("Access-Control-Request-Method"),
-                request.headers().get("Access-Control-Request-Headers"),
-                message);
     }
 
     /**
@@ -305,148 +279,6 @@ public class RequestOrchestrator {
             message.headers().add(entry.getKey(), entry.getValue());
         }
         return message;
-    }
-
-    // ---------- 旧响应体系环节：随响应体系消息化迁移停用，待新线补齐对应能力后处置 ----------
-
-    ///**
-    // * CORS 来源处理：按来源头快照与持有的 {@link HttpCorsConfig} 为 Netty 响应写出 CORS 响应头。
-    // * <p>
-    // * 处理次序与 {@link #handleCorsHeaders(String, HttpResponseMessage)} 一致，载体为
-    // * Netty 响应头域；随响应体系消息化迁移停用，待旧线处置后删除。
-    // * </p>
-    // *
-    // * @param origin   请求来源头快照，可为 null
-    // * @param response Netty 响应对象，CORS 头直接写入其头域
-    // */
-    //private void handleCorsHeaders(String origin, HttpResponse response) {
-    //    if (origin == null || origin.isEmpty()) {
-    //        origin = "null";
-    //    }
-    //    if (corsConfig.isAllowCredentials()) {
-    //        if ("*".equals(origin)) {
-    //            // CORS 标准禁止 Access-Control-Allow-Credentials 与 * 一起出现
-    //            return;
-    //        }
-    //        response.headers().set("Access-Control-Allow-Credentials", "true");
-    //    }
-    //    if (corsConfig.isAllowedOrigin(origin)) {
-    //        response.headers().set("Access-Control-Allow-Origin", origin);
-    //        response.headers().set("Access-Control-Allow-Methods",
-    //                corsConfig.isAnyMethod() ? "*" : String.join(",", corsConfig.getAllowedMethods()));
-    //        response.headers().set("Access-Control-Allow-Headers",
-    //                corsConfig.isAnyHeader() ? "*" : String.join(",", corsConfig.getAllowedHeaders()));
-    //        List<String> exposedHeaders = corsConfig.getExposedHeaders();
-    //        response.headers().set("Access-Control-Expose-Headers",
-    //                exposedHeaders.contains("*") ? "*" : String.join(",", exposedHeaders));
-    //        response.headers().set("Access-Control-Max-Age", String.valueOf(corsConfig.getMaxAge()));
-    //    }
-    //}
-
-    /**
-     * CORS 响应头写出：按来源白名单与请求是否为预检，为响应消息写出 Fetch 规范认可的
-     * CORS 响应头。
-     * <p>
-     * 请求没有 Origin 头（非跨域请求）或来源未通过白名单时不写任何 CORS 头；开启凭证时
-     * 来源为字面星号属规范禁止的组合，同样整体跳过。来源通过后回声实际来源并写
-     * Vary: Origin，允许凭证时另写凭证许可头。
-     * </p>
-     * <p>
-     * 预检请求（OPTIONS 且带 Access-Control-Request-Method）写允许方法、允许请求头与
-     * 预检缓存时长：方法、请求头配置为通配时回显预检请求的实际值（逐项过滤非法 token
-     * 与字面星号），否则写配置列表；另写 Vary 覆盖两个预检请求头。非预检响应不写这三个
-     * 头，只写可暴露响应头——配置为通配且未开启凭证时写星号，否则写具体列表。
-     * </p>
-     *
-     * @param method           请求方法快照
-     * @param origin           请求来源头快照，可为 null
-     * @param requestedMethod  预检请求的方法头快照，可为 null
-     * @param requestedHeaders 预检请求的请求头列表快照，可为 null
-     * @param message          响应消息，CORS 头直接写入其消息头实体
-     */
-    private void handleCorsHeaders(String method, String origin, String requestedMethod,
-                                   String requestedHeaders, HttpResponseMessage<?> message) {
-        if (origin == null || origin.isEmpty()) {
-            return;
-        }
-        if (corsConfig.isAllowCredentials() && "*".equals(origin)) {
-            return;
-        }
-        if (!corsConfig.isAllowedOrigin(origin)) {
-            return;
-        }
-        message.headers().set("Access-Control-Allow-Origin", origin);
-        message.headers().add("Vary", "Origin");
-        if (corsConfig.isAllowCredentials()) {
-            message.headers().set("Access-Control-Allow-Credentials", "true");
-        }
-        if (isPreflight(method, requestedMethod)) {
-            writePreflightHeaders(requestedMethod, requestedHeaders, message);
-        } else {
-            writeExposeHeaders(message);
-        }
-    }
-
-    /** 预检请求判定：方法为 OPTIONS 且携带 Access-Control-Request-Method。 */
-    private static boolean isPreflight(String method, String requestedMethod) {
-        return "OPTIONS".equalsIgnoreCase(method) && requestedMethod != null;
-    }
-
-    /** 写出预检响应头：允许方法、允许请求头与预检缓存时长。 */
-    private void writePreflightHeaders(String requestedMethod, String requestedHeaders,
-                                       HttpResponseMessage<?> message) {
-        String allowMethods = corsConfig.isAnyMethod()
-                ? echoRequestedMethod(requestedMethod)
-                : joinTokens(corsConfig.getAllowedMethods());
-        if (allowMethods != null) {
-            message.headers().set("Access-Control-Allow-Methods", allowMethods);
-        }
-        String allowHeaders = corsConfig.isAnyHeader()
-                ? echoRequestedHeaders(requestedHeaders)
-                : joinTokens(corsConfig.getAllowedHeaders());
-        if (allowHeaders != null) {
-            message.headers().set("Access-Control-Allow-Headers", allowHeaders);
-        }
-        message.headers().set("Access-Control-Max-Age", String.valueOf(corsConfig.getMaxAge()));
-        message.headers().add("Vary", "Access-Control-Request-Method");
-        message.headers().add("Vary", "Access-Control-Request-Headers");
-    }
-
-    /** 写出实际响应头：可暴露响应头；配置为空时不写。 */
-    private void writeExposeHeaders(HttpResponseMessage<?> message) {
-        List<String> exposedHeaders = corsConfig.getExposedHeaders();
-        if (exposedHeaders.isEmpty()) {
-            return;
-        }
-        message.headers().set("Access-Control-Expose-Headers",
-                exposedHeaders.contains("*") ? "*" : String.join(",", exposedHeaders));
-    }
-
-    /** 回显预检请求的方法：调用方保证非 null，trim 后必须是合法 token 且不是字面星号，否则返回 null。 */
-    private static String echoRequestedMethod(String requestedMethod) {
-        String method = requestedMethod.trim();
-        return HttpCorsConfig.isToken(method) && !"*".equals(method) ? method : null;
-    }
-
-    /**
-     * 回显预检请求的请求头：按逗号拆分、逐个 trim，丢弃非法 token 与字面星号并去重；
-     * 过滤后为空返回 null 不写该头。
-     */
-    private static String echoRequestedHeaders(String requestedHeaders) {
-        if (requestedHeaders == null) {
-            return null;
-        }
-        String headers = Arrays.stream(requestedHeaders.split(","))
-                .map(String::trim)
-                .filter(value -> HttpCorsConfig.isToken(value) && !"*".equals(value))
-                .distinct()
-                .collect(Collectors.joining(","));
-        return headers.isEmpty() ? null : headers;
-    }
-
-    /** 逗号 join 配置列表；空列表返回 null 不写该头。 */
-    private static String joinTokens(List<String> values) {
-        return values.isEmpty() ? null : String.join(",", values);
     }
 
     /**
