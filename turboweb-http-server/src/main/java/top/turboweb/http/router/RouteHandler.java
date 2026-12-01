@@ -2,6 +2,7 @@ package top.turboweb.http.router;
 
 import io.netty.handler.codec.http.HttpMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
+import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.exception.RouteHandlerException;
 import top.turboweb.http.exception.RouteHandlerException.ErrorCode;
 import top.turboweb.http.context.HttpContext;
@@ -115,6 +116,9 @@ public class RouteHandler {
     /**
      * 处理请求:按请求方式匹配调用器并执行
      *
+     * <p>HEAD 没有独立的注解入口,精确匹配不到时按同路径的 GET 调用器执行,
+     * 响应体由写出侧抑制;其他请求方式不做回落。</p>
+     *
      * @param context 请求上下文
      * @param requestParameter 路由装配就位的非请求体参数承载(路径参数与查询参数,均已按缺省字符集解码),交给各参数绑定器取用
      * @return 目标方法的返回值
@@ -125,14 +129,32 @@ public class RouteHandler {
         HttpRequestMessage message = context.message();
         String httpMethod = message.method().name();
         // 按请求方式匹配调用器,命中即绑定参数并展开调用目标方法
-        for (RouteHandlerInvoker invoker : invokers) {
-            if (invoker.httpMethod().name().equals(httpMethod)) {
-                return invoker.invoke(context, requestParameter, beanValidator, jsonSerializer);
-            }
+        RouteHandlerInvoker matched = findInvoker(httpMethod);
+        // HEAD 与 GET 语义相同:没有 HEAD 调用器时回落到同路径的 GET 调用器
+        if (matched == null && message.method() == HttpRequestMethod.HEAD) {
+            matched = findInvoker(HttpMethod.GET.name());
+        }
+        if (matched != null) {
+            return matched.invoke(context, requestParameter, beanValidator, jsonSerializer);
         }
         // 无匹配的请求方式,按路由不匹配错误码抛出
         throw new RouteHandlerException("not found route:" + httpMethod + " " + message.requestLine().target().raw(),
                 ErrorCode.RouterNotMatch);
+    }
+
+    /**
+     * 按请求方式名查找调用器
+     *
+     * @param httpMethod 请求方式名
+     * @return 对应的调用器;没有登记时返回 null
+     */
+    private RouteHandlerInvoker findInvoker(String httpMethod) {
+        for (RouteHandlerInvoker invoker : invokers) {
+            if (invoker.httpMethod().name().equals(httpMethod)) {
+                return invoker;
+            }
+        }
+        return null;
     }
 
     /**

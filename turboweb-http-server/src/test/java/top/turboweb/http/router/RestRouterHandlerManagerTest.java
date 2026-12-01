@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * RestRouteRegister 生产出的管理器单元测试:baseUrl 规整、路由实例注册的空值与重复拒绝、
  * 生产环节的按 url 聚合与同路径同请求方式拒绝、请求分发(路径命中、查询串剥离、
- * 尾斜杠容忍、路径参数解码绑定)、路由未命中的路由不匹配错误码、
+ * 尾斜杠容忍、路径参数解码绑定、HEAD 按同路径 GET 分发)、路由未命中的路由不匹配错误码、
  * 目标方法异常透传与非运行时异常的调用错误包装。
  */
 class RestRouterHandlerManagerTest {
@@ -142,6 +142,13 @@ class RestRouterHandlerManagerTest {
     void samePathDifferentVerbsDispatchToTheirOwnHandler() {
         RouteHandlerManager manager = built(new PingController());
         assertEquals("posted", manager.handle(ctx(HttpMethod.POST, "/ping")), "同一路径的请求方式各走各的调用器");
+    }
+
+    @Test
+    void headRequestDispatchesToGetHandlerOfSamePath() {
+        RouteHandlerManager manager = built(new PingController());
+        assertEquals("pong", manager.handle(ctx(HttpMethod.HEAD, "/ping")),
+                "HEAD 没有独立注解入口,按同路径 GET 处理器响应");
     }
 
     @Test

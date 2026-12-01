@@ -32,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RouteHandler 单元测试:元信息空值与重复请求方式拒绝、混合路径元信息拒绝、
- * 同一请求方式的重复认领拒绝、按请求方式分发、未匹配抛路由不匹配错误码、
+ * 同一请求方式的重复认领拒绝、按请求方式分发、HEAD 回落同路径 GET 调用器、
+ * 无 GET 调用器时不回落、未匹配抛路由不匹配错误码、
  * 参数解析器链顺序认领与缺省空绑定、方法句柄展开传参、目标异常透传、
  * 包装为定义创建异常、解析器列表判空、校验器判空、序列化器判空、
  * 序列化器随构造就位并随绑定调用交给各参数绑定器
@@ -222,6 +223,26 @@ class RouteHandlerTest {
                 meta("/x", controller, HttpMethod.GET, "getHandler")), List.of(), NOOP_VALIDATOR, NOOP_SERIALIZER);
         assertEquals("get", handler.handle(ctx(HttpMethod.GET, "/x"), NO_PARAMS));
         assertEquals("post", handler.handle(ctx(HttpMethod.POST, "/x"), NO_PARAMS), "按请求方式命中对应处理器,与注册顺序无关");
+    }
+
+    @Test
+    void headFallsBackToGetInvoker() throws Throwable {
+        EchoController controller = new EchoController();
+        RouteHandler handler = new RouteHandler(List.of(meta("/x", controller, HttpMethod.GET, "getHandler")),
+                List.of(), NOOP_VALIDATOR, NOOP_SERIALIZER);
+        assertEquals("get", handler.handle(ctx(HttpMethod.HEAD, "/x"), NO_PARAMS),
+                "HEAD 没有独立调用器时按同路径 GET 调用器响应");
+    }
+
+    @Test
+    void headWithoutGetInvokerStillNotMatch() {
+        EchoController controller = new EchoController();
+        RouteHandler handler = new RouteHandler(List.of(meta("/x", controller, HttpMethod.POST, "postHandler")),
+                List.of(), NOOP_VALIDATOR, NOOP_SERIALIZER);
+        RouteHandlerException error = assertThrows(RouteHandlerException.class,
+                () -> handler.handle(ctx(HttpMethod.HEAD, "/x"), NO_PARAMS),
+                "HEAD 只回落到 GET,不落到其他请求方式");
+        assertEquals(ErrorCode.RouterNotMatch, error.getCode());
     }
 
     @Test
