@@ -6,7 +6,7 @@ TurboWeb 只提供注解声明式路由。控制器类上的 `@Route` 声明类�
 
 重构前框架有注解路由和 lambda 编程式路由两套实现，二者零共享代码：路径拼接、匹配、注册和参数取用各写一套；注解侧同时存在语义重叠的 `@RequestPath` 与 `@Route`；指定解析器还有独立的 `@Parser` 机制。同一份路径规则要在两处维护，校验口径和扩展点也各有一套，行为容易分叉。
 
-重构把请求处理收敛为一条链路：只保留注解路由，由 `RestRouteRegister` 统一登记控制器与参数解析器，由 `RestRouteTree` 统一匹配，由参数绑定器统一取数。路径规则、构建期冲突校验、异常错误码都只有一份实现，扩展点也只对着一套接口。lambda 路由整面下线，`@RequestPath` 废止，没有生产调用点的 `@Parser` 机制一并移除。
+重构把请求处理收敛为一条链路：只保留注解路由，由 `RestRouteRegister` 统一登记控制器与参数解析器，由 `RestRouteTree` 统一匹配，由参数绑定器统一取数。路径规则、构建期冲突校验、异常错误码都只有一份实现，扩展点也只对着一套接口。lambda 路由整面下线，`@RequestPath` 废止，没有生产调用点的 `@Parser` 机制一并移除。登记入口的四个重载（实例、指定类、列表、映射）收敛为接收 `RouteInstance` 可变参数的单一方法，路由类、处理器实例与实例前缀由一条记录承载。
 
 本文只写重构后的写法。
 
@@ -56,25 +56,25 @@ public class UserController {
 
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister();
-routeRegister.registerRoute(new UserController());
+routeRegister.registerRoute(new RouteInstance(new UserController()));
 
 HttpServerRuntime runtime = HttpServerRuntime.builder()
         .routeRegister(routeRegister)
         .build();
 ```
 
-`registerRoute` 有四个重载：
+`registerRoute` 接收 `RouteInstance` 可变参数，一次可以登记多个，返回登记表本身，可继续链式调用。`RouteInstance` 是路由实例值对象，一条记录承载三个值：路由类、处理器实例与可选前缀。
 
 ```java
-registerRoute(Object instance);                          // 按 instance.getClass() 扫描
-registerRoute(Class<?> targetClass, Object instance);    // 按指定类扫描，调用落在 instance 上
-registerRoute(List<Object> instances);                   // 逐个按运行时类登记
-registerRoute(Map<Class<?>, Object> routes);             // 显式指定扫描类与实例
+new RouteInstance(instance);                       // 路由类取实例的运行时类，无前缀
+new RouteInstance(prefix, instance);               // 指定实例级前缀
+new RouteInstance(targetClass, instance);          // 指定路由类，适用于面向接口编程
+new RouteInstance(prefix, targetClass, instance);  // 三者齐全
 ```
 
-按指定类扫描的用法适用于面向接口编程：注解写在接口方法上，实现类通过 `registerRoute(UserApi.class, userServiceImpl)` 登记。
+路由类决定注解扫描的范围，实例承接方法调用。路由类必须是实例的类、父类或它实现的接口，否则构造 `RouteInstance` 时抛 `IllegalArgumentException`；实例为 `null` 抛 `NullPointerException`。面向接口编程时注解写在接口方法上，实现类通过 `new RouteInstance(UserApi.class, userServiceImpl)` 登记。
 
-同一个类只能登记一次。重复登记在 `registerRoute` 调用时直接抛 `IllegalStateException`，不会等到启动阶段。
+同一个路由类只能登记一次，判重按路由类而非实例。重复登记在 `registerRoute` 调用时立即抛 `IllegalStateException`（消息为 `... is already registered`），不会等到启动阶段；数组中出现 `null` 元素抛 `NullPointerException`。
 
 ## 3. 注解
 
@@ -93,27 +93,29 @@ registerRoute(Map<Class<?>, Object> routes);             // 显式指定扫描�
 
 ## 4. 路径拼接
 
-最终路径按 **统一前缀 + 类路径 + 方法路径** 的顺序拼接，每一级都可能是空值：
+最终路径按 **登记表前缀 + 实例前缀 + 类路径 + 方法路径** 的顺序四级合并，每一级都可能是空值：
 
 - `null`、空串、`/` 都表示这一级没有路径段，不占位置；
 - 缺少前导 `/` 时自动补上；
 - 结尾的单个 `/` 自动去掉；
 - 任意一级出现连续 `//` 属于非法路径，构建路由表时抛 `IllegalArgumentException`；
-- 三级都提不出路径段时结果是根路径 `/`，框架不支持根路由，构建时同样抛 `IllegalArgumentException`。
+- 四级都提不出路径段时结果是根路径 `/`，框架不支持根路由，构建时同样抛 `IllegalArgumentException`。
 
 示例：
 
-| `RestRouteRegister` 前缀 | `@Route` | 方法注解 | 最终路径 |
-| --- | --- | --- | --- |
-| 无 | `/user` | `@Get`（默认 `/`） | `/user` |
-| 无 | `/user` | `@Get("/list")` | `/user/list` |
-| 无 | `user` | `@Get("list")` | `/user/list` |
-| 无 | `/user/` | `@Get("/list/")` | `/user/list` |
-| 无 | `""` | `@Get("/user/list")` | `/user/list` |
-| 无 | `/user` | `@Get("/:id")` | `/user/:id` |
-| `/api` | `/user` | `@Get("/list")` | `/api/user/list` |
-| 无 | `""` | `@Get`（默认 `/`） | 构建失败：不支持根路由 |
-| 无 | `/user` | `@Get("/list//detail")` | 构建失败：连续斜杠 |
+| 登记表前缀 | 实例前缀 | `@Route` | 方法注解 | 最终路径 |
+| --- | --- | --- | --- | --- |
+| 无 | 无 | `/user` | `@Get`（默认 `/`） | `/user` |
+| 无 | 无 | `/user` | `@Get("/list")` | `/user/list` |
+| 无 | 无 | `user` | `@Get("list")` | `/user/list` |
+| 无 | 无 | `/user/` | `@Get("/list/")` | `/user/list` |
+| 无 | 无 | `""` | `@Get("/user/list")` | `/user/list` |
+| 无 | 无 | `/user` | `@Get("/:id")` | `/user/:id` |
+| `/api` | 无 | `/user` | `@Get("/list")` | `/api/user/list` |
+| 无 | `/v1` | `/user` | `@Get("/list")` | `/v1/user/list` |
+| `/api` | `/v1` | `/user` | `@Get("/list")` | `/api/v1/user/list` |
+| 无 | 无 | `""` | `@Get`（默认 `/`） | 构建失败：不支持根路由 |
+| 无 | 无 | `/user` | `@Get("/list//detail")` | 构建失败：连续斜杠 |
 
 ## 5. 路径参数
 
@@ -153,7 +155,7 @@ curl "http://localhost:8080/user/7/orders/A1001"
 - 路径按 `/` 分段，段数必须与注册路径完全一致，`/user/list/extra` 不会匹配 `/user/list`；
 - 请求路径末尾的 `/` 会被忽略，`/user/list/` 与 `/user/list` 等价；请求路径中重复的斜杠也会被忽略，`/user//list` 同样等价于 `/user/list`；
 - 字面量段按原始路径逐字比较，区分大小写，也不做百分号解码；
-- 请求方式必须与方法的注解一致。
+- 请求方式必须与方法的注解一致；HEAD 是例外：路由没有 HEAD 注解入口，HEAD 请求按同路径的 GET 处理器响应。
 
 ### 字面量优先
 
@@ -214,29 +216,37 @@ public class UserController {
 
 ## 8. 构建期会拒绝的写法
 
-以下问题都在 `HttpServerRuntime.Builder#build()` 生成路由表时暴露，不会等到请求进来才报错：
+以下问题都在装配期暴露，不会等到请求进来才报错。路径形状与冲突在 `HttpServerRuntime.Builder#build()` 生成路由表时检查，重复登记与登记表冻结在调用当时即拒绝：
 
 | 写法 | 结果 |
 | --- | --- |
 | 一个方法同时标 `@Get` 和 `@Post` | `IllegalArgumentException`：`declares multiple request method annotations` |
 | 路径中出现连续 `//` | `IllegalArgumentException`：`consecutive slashes are not allowed` |
-| 前缀、类路径、方法路径合并后是 `/` | `IllegalArgumentException`：`root path routing is not supported` |
+| 四级路径合并后是 `/` | `IllegalArgumentException`：`root path routing is not supported` |
 | 同一个 URL、同一个请求方式登记了两次 | `IllegalArgumentException`：`Route repeat` |
 | `/user/:id` 与 `/user/:name` 同时注册 | `IllegalArgumentException`：`Ambiguous path pattern` |
-| 同一个类注册了两次 | `IllegalStateException`：`is already registered` |
+| 同一个路由类注册了两次 | `IllegalStateException`：`is already registered` |
 | 调用 `build()` 之后继续 `registerRoute` | `IllegalStateException`：`Route register is already produced` |
 
 `/user/:id` 与 `/user/:name` 被拒绝的原因是参数名不参与匹配：两条模式逐段形状相同，任何请求都无法区分该走哪个方法，因此按歧义处理。
 
-## 9. 统一前缀与冻结
+## 9. 前缀控制与冻结
 
-统一前缀在构造登记表时给出，前缀末尾的 `/` 会被自动裁掉：
+前缀有两级，都只影响路径合并，不改变匹配规则。
+
+登记表前缀在构造时给出，作用于该登记表的全部路由，末尾的 `/` 会被自动裁掉：
 
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister("/api");
 ```
 
-`null` 与空串表示不加前缀。前缀内部含连续斜杠（如 `/api//v1`）不会在构造时报错，而是在构建路由表时按非法路径拒绝。
+实例前缀随 `RouteInstance` 给出，只作用于该实例扫出的路由，排在登记表前缀之后、类级 `@Route` 之前：
+
+```java
+routeRegister.registerRoute(new RouteInstance("/v1", new UserController()));
+```
+
+两处前缀都可以不写，`null` 与空串表示不加前缀；前导 `/` 可省，结尾单个 `/` 会被裁掉。前缀内部含连续斜杠（如 `/api//v1`）不会在构造时报错，而是在构建路由表时按非法路径拒绝。
 
 路由表在 `newRouteHandlerManager(jsonSerializer)` 时生成，`HttpServerRuntime.Builder#build()` 内部会调用它。生成之后登记表即冻结：继续登记控制器、替换参数解析器、指定校验器都会抛 `IllegalStateException`。因此控制器和各项配置必须在 `build()` 之前全部加完。
 

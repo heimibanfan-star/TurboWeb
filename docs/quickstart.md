@@ -60,6 +60,7 @@ public class HelloController {
 package demo;
 
 import top.turboweb.http.router.RestRouteRegister;
+import top.turboweb.http.router.RouteInstance;
 import top.turboweb.http.server.BootStrapWebServer;
 import top.turboweb.http.server.HttpServerRuntime;
 
@@ -68,7 +69,7 @@ public class Main {
     public static void main(String[] args) {
         // 1. 登记控制器，生成路由表
         RestRouteRegister routeRegister = new RestRouteRegister();
-        routeRegister.registerRoute(new HelloController());
+        routeRegister.registerRoute(new RouteInstance(new HelloController()));
 
         // 2. 装配 HTTP 运行时
         HttpServerRuntime runtime = HttpServerRuntime.builder()
@@ -85,7 +86,7 @@ public class Main {
 
 三个对象各管一件事：
 
-- `RestRouteRegister`：收集控制器和各项扩展配置。`registerRoute(instance)` 以实例的类扫描路由注解。需要统一前缀时用 `new RestRouteRegister("/api")`，上例的路径会变成 `/api/hello`。
+- `RestRouteRegister`：收集路由实例和各项扩展配置。`registerRoute(new RouteInstance(instance))` 以实例的运行时类扫描路由注解；需要实例级前缀时写成 `new RouteInstance("/v1", instance)`，需要全部路由共用的前缀时用 `new RestRouteRegister("/api")`，上例的路径会变成 `/api/hello`。
 - `HttpServerRuntime`：一个 HTTP 运行时，负责每条新连接的处理器装配。中间件、内容解析器、参数解析器、JSON 序列化器、Bean 校验器、异常处理器、Session 管理器、CORS、任务卸载执行器以及 `HttpConfig` 都在它的 `builder()` 上配置。
 - `BootStrapWebServer`：服务器本体，负责监听端口、管理连接与线程资源。运行时必须在 `start` 之前注册。
 

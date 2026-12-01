@@ -376,7 +376,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister()
         .beanValidator(myBeanValidator)
-        .registerRoute(new UserController());
+        .registerRoute(new RouteInstance(new UserController()));
 ```
 
 校验器的契约、默认实现与自定义写法见[定制：序列化与实体校验](./custom-serializer-validation.md)。

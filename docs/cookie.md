@@ -169,7 +169,7 @@ Cookie 在中间件链返回、返回值转化为响应之后写出，因此控�
 
 - 中间件短路返回的响应同样会写出 Cookie，收尾逻辑与正常响应对应。
 - 链内抛出的异常由异常处理器产出响应，该路径不经过 Cookie 写回，异常发生前设置的 Cookie 会丢失。
-- CORS 头在 Cookie 之后由编排器写入，二者互不影响。
+- CORS 头在 Cookie 之后写出，二者互不影响。
 - 会话 Cookie（`JSESSIONID`）由框架单独写出，与 `ctx.cookies()` 的待写集合互不干扰，详见 [Session](./session.md)。
 
 [首页](../README.md) | [Session](./session.md) | [请求体系](./request.md)

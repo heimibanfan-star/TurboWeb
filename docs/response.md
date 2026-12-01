@@ -234,7 +234,7 @@ SSE 的响应头由发射器固定为 `text/event-stream`、`no-cache`、`keep-a
 
 1. 中间件链与控制器产出返回值，非响应消息的返回值装配为响应消息；
 2. 编排器为正常执行链产出的响应追加 `Set-Cookie`，包括 `ctx.cookies()` 里的 Cookie 与新建或路径变更的会话 `JSESSIONID`；
-3. 编排器按 `HttpCorsConfig` 写 CORS 响应头（预检响应写允许方法、允许请求头与缓存时长，实际响应写可暴露响应头），错误响应与预检响应同样处理；
+3. 编排器调用 CORS 处理器，按 `HttpCorsConfig` 写跨域响应头（预检响应写允许方法、允许请求头与缓存时长，实际响应写可暴露响应头），错误响应与预检响应同样处理；
 4. 响应消息写出器按消息类型路由写出，同一条连接上的响应按序列定序，写出失败自动关闭通道。
 
 字符集规则：
@@ -260,6 +260,14 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 ```
 
 响应正文的编码恒取这个配置，与请求头声明无关：`Accept-Charset` 不参与，请求体声明的 charset 只用于请求侧解码。
+
+### HEAD 请求
+
+HEAD 请求没有独立的注解入口，经过中间件链后由同路径的 GET 处理器执行；产生的响应消息只写状态行与消息头，响应体一律不写。路径上没有 GET 处理器时按路由未匹配处理，返回 404，同样只写首部。
+
+- 字节消息按实际字节数写出 `Content-Length`，消息体跳过；
+- 流式与 SSE 消息只写首部与结束标记，不补 `Content-Length`，也不声明分块传输；
+- CORS 头、`Set-Cookie` 等收尾头照常写出。
 
 OPTIONS 预检请求（`OPTIONS` 且带 `Access-Control-Request-Method`）由框架直接返回 200 空响应，不进入路由匹配，也不经过中间件，但仍会写 CORS 头，并写出允许方法、允许请求头与预检缓存时长。其余 OPTIONS 请求按普通请求处理：经过中间件链与路由匹配，可由鉴权等中间件拦截，CORS 头按实际响应写出。CORS 各项默认值与白名单的写法见[框架参数调整](./config.md)。
 

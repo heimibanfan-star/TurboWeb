@@ -150,13 +150,43 @@ curl -i -H "Authorization: 123456" http://localhost:8080/user
 | 普通 HTTP 请求 | 经过，执行在本次请求的虚拟线程上 |
 | OPTIONS 预检（带 `Access-Control-Request-Method`） | 不经过，框架直接返回 200 空响应；非预检 OPTIONS 照常经过 |
 | 虚拟线程资源耗尽被拒（429） | 不经过，提交阶段直接写出 |
-| CORS 头写入、Cookie 与会话回写、响应写出 | 不经过中间件，由编排器统一处理 |
+| CORS 头写入、Cookie 与会话回写、响应写出 | 不经过中间件，由编排器在链外统一处理 |
 
 中间件是同步代码，运行在虚拟线程上，写阻塞式 I/O（数据库、外部 HTTP 调用）没有问题，虚拟线程会在阻塞时让出载体线程。不要为了“异步”把逻辑另起线程后立即返回，那样请求的结果与响应写出会脱节。
 
 ## 5. 初始化与销毁
 
-`init(ResourceProvider resourceProvider)` 在链装配完成之后调用，每个中间件调用一次，用来创建线程池、加载配置等长期资源。参数是框架的资源提供者，只读查询视图，按名称取用内置资源（任务卸载执行器等），需要框架资源时从它获取。
+`init(ResourceProvider resourceProvider)` 在链装配完成之后调用，每个中间件调用一次，用来创建线程池、加载配置等长期资源。参数是框架的资源提供者，只读查询视图，内置资源按名称从 `ResourceNames` 取用。
+
+内置资源有两项：`microTaskExecutor` 承载请求编排任务，`taskOffloadThreadPool` 承载流式写出凭据的完成任务。两者都由框架在应用关闭时释放，中间件取用后不要自行关闭：
+
+```java
+import top.turboweb.concurrent.thread.MicroTaskExecutor;
+import top.turboweb.http.context.HttpContext;
+import top.turboweb.http.middleware.Middleware;
+import top.turboweb.http.server.ResourceNames;
+import top.turboweb.server.runtime.ResourceProvider;
+
+public class OffloadMiddleware extends Middleware {
+
+    private MicroTaskExecutor offload;
+
+    @Override
+    public void init(ResourceProvider resourceProvider) {
+        offload = resourceProvider.getBuiltinResource(
+                ResourceNames.TASK_OFFLOAD_THREAD_POOL, MicroTaskExecutor.class);
+    }
+
+    @Override
+    public Object invoke(HttpContext ctx) {
+        return next(ctx);
+    }
+}
+```
+
+应用经 `HttpServerRuntime.builder().resource(...)` 登记的自定义资源同样能在初始化期取到；不登记时初始化期只有框架登记的内置资源。资源的空间划分、查询方法与释放顺序见[资源注入](./resource.md)。
+
+分支中间件的 `init` 会把同一个资源提供者原样交给分支内的每个成员。
 
 链结构在 `build()` 时已经固定，运行期不能增删节点。
 

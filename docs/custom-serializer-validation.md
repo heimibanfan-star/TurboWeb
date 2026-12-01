@@ -318,7 +318,7 @@ ValidatorFactory factory = Validation.byProvider(HibernateValidator.class)
 
 RestRouteRegister routeRegister = new RestRouteRegister()
         .beanValidator(new HibernateBeanValidator(factory.getValidator()))
-        .registerRoute(new UserController());
+        .registerRoute(new RouteInstance(new UserController()));
 ```
 
 外部注入的引擎归调用方所有，`close()` 不会关闭它，应用退出时由创建方释放 `factory`。
@@ -382,7 +382,7 @@ public final class ProjectBeanValidator implements BeanValidator {
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister()
         .beanValidator(new ProjectBeanValidator())
-        .registerRoute(new UserController());
+        .registerRoute(new RouteInstance(new UserController()));
 
 HttpServerRuntime runtime = HttpServerRuntime.builder()
         .routeRegister(routeRegister)

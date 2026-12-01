@@ -141,7 +141,7 @@ public class OrderController {
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister()
         .registerParameterParserLast(new EnumParameterParser())
-        .registerRoute(new OrderController());
+        .registerRoute(new RouteInstance(new OrderController()));
 
 HttpServerRuntime runtime = HttpServerRuntime.builder()
         .routeRegister(routeRegister)
@@ -323,7 +323,7 @@ public String importOrders(@CsvBody CsvContent csv) {
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister()
         .registerParameterParserLast(new CsvBodyParameterParser())
-        .registerRoute(new OrderController());
+        .registerRoute(new RouteInstance(new OrderController()));
 
 HttpServerRuntime runtime = HttpServerRuntime.builder()
         .contentParsers(new CsvContentParser())

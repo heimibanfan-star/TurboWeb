@@ -174,6 +174,8 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 | `allowCredentials` | `false` | 是否允许携带 Cookie 等凭证 |
 | `maxAge` | `3600` | 预检结果缓存时间，秒，不得为负 |
 
+配置在建造阶段完成校验，非法取值不会拖到请求进来才暴露：列表属性传入 `null` 抛 `NullPointerException`，列表含 `null` 元素同样抛出；`allowedMethods`、`allowedHeaders`、`exposedHeaders` 的每一项必须是 RFC 9110 定义的 token，出现空白、控制字符、CR/LF 等非法字符时，在对应的链式方法调用处抛 `IllegalArgumentException`；`maxAge` 为负，以及开启凭证时来源或可暴露响应头含通配项，在 `build()` 时抛 `IllegalArgumentException`。
+
 请求没有 `Origin` 头（非跨域请求）或来源不在白名单内时，不写任何 CORS 头。来源通过校验时，`Access-Control-Allow-Origin` 回声请求的实际来源，不是字面量 `*`，并写出 `Vary: Origin`。
 
 预检请求（`OPTIONS` 且带 `Access-Control-Request-Method`）另外写出 `Access-Control-Allow-Methods`、`Access-Control-Allow-Headers` 与 `Access-Control-Max-Age`：方法、请求头配置为通配时，回显预检请求里的实际方法与请求头（逐项过滤非法取值与字面 `*`），否则写配置列表；这两个允许头只在预检响应里出现。非预检响应只写 `Access-Control-Expose-Headers`，配置为通配且未开启凭证时写 `*`，否则写具体列表。

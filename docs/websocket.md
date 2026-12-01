@@ -105,8 +105,9 @@ WebSocket 应用由 `WebSocketServerRuntime.Builder` 装配：`path(...)` 声明
 package demo;
 
 import top.turboweb.http.router.RestRouteRegister;
+import top.turboweb.http.router.RouteInstance;
 import top.turboweb.http.server.BootStrapWebServer;
-import top.turboweb.http.server.runtime.HttpServerRuntime;
+import top.turboweb.http.server.HttpServerRuntime;
 import top.turboweb.websocket.WebSocketServerRuntime;
 
 public class Main {
@@ -114,7 +115,7 @@ public class Main {
     public static void main(String[] args) {
         // 1. HTTP 应用
         RestRouteRegister routeRegister = new RestRouteRegister();
-        routeRegister.registerRoute(new HelloController());
+        routeRegister.registerRoute(new RouteInstance(new HelloController()));
         HttpServerRuntime httpRuntime = new HttpServerRuntime.Builder()
                 .routeRegister(routeRegister)
                 .build();
