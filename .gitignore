@@ -42,6 +42,9 @@ code-review-report
 .gradle
 build
 
+# 发布中央仓库用的 GPG 私钥，只留本地
+signing/
+
 ### CodeGraph ###
 .codegraph/
 

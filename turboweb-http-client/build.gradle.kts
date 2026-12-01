@@ -4,6 +4,8 @@
  * This project uses @Incubating APIs which are subject to change.
  */
 
+import org.gradle.api.publish.tasks.GenerateModuleMetadata
+
 // 插件与统一约定（java-library/maven-publish/jacoco、发布与测试机制）由根 build.gradle.kts 的 subprojects 块授予
 plugins {
     // 变异测试：版本由根构建脚本的 plugins 块统一声明，此处按坐标启用
@@ -31,6 +33,12 @@ dependencies {
 }
 
 description = "turboweb-http-client"
+
+// 本模块有意以强制约束模式向消费方传递 netty BOM，锁定下游 netty 版本；
+// 发布元数据的默认校验将其视为误用并阻断产出，按 Gradle 提示仅豁免这一项校验
+tasks.withType<GenerateModuleMetadata>().configureEach {
+    suppressedValidationErrors.add("enforced-platform")
+}
 
 // PITest 按先例在各自构建脚本自启（根脚本只对 http-server 集中授予）：
 // targetClasses 显式列举变异对象，变异门槛暂不钉线，先跑基线

@@ -4,6 +4,20 @@
  * This project uses @Incubating APIs which are subject to change.
  */
 
+plugins {
+    // Maven 中央仓库发布：凭据只从环境变量读取，不写入仓库文件
+    id("com.gradleup.nmcp.settings") version "1.6.2"
+}
+
+nmcpSettings {
+    centralPortal {
+        username = System.getenv("MAVEN_CENTER_USER")
+        password = System.getenv("MAVEN_CENTER_PASS")
+        // 上传后停在待发布状态，需在中央仓库门户手动确认后才正式发布
+        publishingType = "USER_MANAGED"
+    }
+}
+
 rootProject.name = "turboweb"
 include(":turboweb-websocket")
 include(":turboweb-http-server")
