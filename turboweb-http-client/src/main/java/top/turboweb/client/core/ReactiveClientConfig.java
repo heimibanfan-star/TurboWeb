@@ -14,7 +14,7 @@ import reactor.netty.transport.ProxyProvider;
  * 透传者以透传为准，对应数值参数不再生效；未透传者由引擎按数值参数内部装配。
  *
  * <p>经 {@link #builder()} 装配、{@link Builder#build()} 一次性产出：
- * 字段全部 final、构建后不可变，{@link #build()} 可多次调用，产物互不影响。</p>
+ * 字段全部 final、构建后不可变，{@link Builder#build()} 可多次调用，产物互不影响。</p>
  */
 public class ReactiveClientConfig {
 

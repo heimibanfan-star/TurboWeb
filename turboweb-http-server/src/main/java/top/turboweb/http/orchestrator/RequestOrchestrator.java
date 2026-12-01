@@ -256,7 +256,7 @@ public class RequestOrchestrator {
      * 装配返回后消息与请求头集合不再联动。
      *
      * <p>消息类按内容类型分派：内置内容对象配对应的强类型消息
-     * （{@link JsonRequestMessage.JsonData} 配 {@link JsonRequestMessage}、
+     * （字符串内容配 {@link JsonRequestMessage}、
      * {@link FormRequestMessage.FormData} 配 {@link FormRequestMessage}），
      * 内容为 {@code null} 装配无体消息 {@link VoidRequestMessage}，
      * 其余内容（自定义解析器产出等）装配泛型请求消息。</p>
