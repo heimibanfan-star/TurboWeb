@@ -48,11 +48,11 @@ import java.util.stream.Stream;
  * <p>
  * 本实例装配完成后不再持有可变状态，可被多个worker线程并发调用。
  * <p>
- * 装配期登记的生命周期资源（装配创建的线程池执行器与传入的任务卸载执行器）不在本类中逐个持有，
- * 而是统一登记进本应用持有的
+ * 装配期登记的生命周期资源（装配创建的线程池执行器、传入的任务卸载执行器与应用登记的自定义资源）
+ * 不在本类中逐个持有，而是统一登记进本应用持有的
  * {@link ResourceManager} 资源管理器：中间件链的销毁适配器（沿链头到链尾调用各中间件的destroy）
- * 先登记，线程池执行器随后登记，关闭时由本类 {@link #close()} 按登记顺序
- * 统一释放。服务器关闭时会统一触发，调用方也可对应用实例自行try-with-resources。
+ * 先登记，应用登记的自定义资源随后登记，线程池执行器最后登记，关闭时由本类 {@link #close()}
+ * 按登记顺序统一释放。服务器关闭时会统一触发，调用方也可对应用实例自行try-with-resources。
  *
  * <pre>{@code
  * HttpServerRuntime runtime = new HttpServerRuntime.Builder()
@@ -177,8 +177,9 @@ public class HttpServerRuntime implements ServerRuntime {
      * 按限流参数创建虚拟线程资源（启用限流走 {@link VirtualThreadMicroTaskExecutor#ofLimited}，
      * 否则走 {@link VirtualThreadMicroTaskExecutor#ofUnlimited}）-> 补全未传入的组件默认值 ->
      * 按九组件装配 {@link RequestOrchestrator} -> 装配http请求调度处理器。
-     * 装配出的中间件链销毁适配器先登记、线程池执行器（虚拟线程资源与任务卸载执行器，
-     * 卸载执行器为传入实例时亦同）随后登记进应用的
+     * 装配出的中间件链销毁适配器先登记、应用经 {@link #resource(String, AutoCloseable)}
+     * 登记的自定义资源随后登记、线程池执行器（虚拟线程资源与任务卸载执行器，
+     * 卸载执行器为传入实例时亦同）最后登记进应用的
      * {@link ResourceManager} 资源管理器，编排器与写出器管理器按 {@link ResourceNames}
      * 的资源名从管理器获取所需资源，由应用在关闭时按登记顺序统一释放。
      * <p>
@@ -230,11 +231,22 @@ public class HttpServerRuntime implements ServerRuntime {
          */
         private MicroTaskExecutor taskOffloadExecutor = null;
         /**
+         * 待登记的自定义资源，按登记顺序保存；构建期在中间件链销毁适配器之后逐条登记进
+         * 资源管理器，使中间件的 destroy 先于自定义资源释放
+         */
+        private final List<PendingResource> customResources = new ArrayList<>();
+        /**
          * 一次性构建门：装配会消费注册参数并对全部中间件执行 init 与锁定，
          * 同一 Builder 只允许进入一次 {@link #build()}；重复调用在装配开始前抛出
          * {@link IllegalStateException}，第二次调用不触达任何组件
          */
         private final AtomicBoolean built = new AtomicBoolean(false);
+
+        /**
+         * 一条待构建期登记的自定义资源
+         */
+        private record PendingResource(String resourceName, AutoCloseable resource) {
+        }
 
         /**
          * 按顺序登记异常处理器实例（异常统一处理链路的处理者，构建期装配成异常处理器
@@ -344,13 +356,31 @@ public class HttpServerRuntime implements ServerRuntime {
         }
 
         /**
+         * 按名字登记自定义资源：资源进入资源管理器的自定义空间，中间件等组件经
+         * {@link ResourceProvider#getResource(String)} 系查询取用，应用关闭时统一释放。
+         * <p>
+         * 构建期在中间件链销毁适配器之后登记，释放时先销毁中间件、再关闭自定义资源、
+         * 最后关闭内置执行器。名字为空、名字重复或同一实例重复登记在构建时按
+         * {@link ResourceManager.Builder#addResource(String, AutoCloseable)} 的规则拒绝。
+         *
+         * @param resourceName 资源名称，构建时校验不能为空
+         * @param resource     自定义资源，构建时校验不能为null
+         * @return 本建造者
+         */
+        public Builder resource(String resourceName, AutoCloseable resource) {
+            customResources.add(new PendingResource(resourceName, resource));
+            return this;
+        }
+
+        /**
          * 构建应用：先以本建造者的 json 序列化器生产路由处理器管理器（未挂登记表则无路由），
          * 再串联中间件链，按限流参数创建虚拟线程资源并以资源管理器托管，资源管理器就绪后
          * 按链序初始化并锁定中间件链，未传入的组件补全默认值后按九组件装配
          * 请求编排器（缺省字符集取自 {@link HttpConfig#getDefaultCharset()}，内容解析器管理器
          * 以同一字符集与本建造者登记的自定义解析器建立），最后装配http请求调度处理器。
-         * 装配出的中间件链销毁适配器经托管通道登记、创建的线程池执行器与传入的任务卸载执行器
-         * 作为内置资源随构建传入资源管理器交给应用持有（由框架随应用关闭统一释放），编排器按资源名从管理器的内置空间
+         * 装配出的中间件链销毁适配器经托管通道登记、应用登记的自定义资源随后登记、创建的
+         * 线程池执行器与传入的任务卸载执行器作为内置资源随构建传入资源管理器交给应用持有
+         * （由框架随应用关闭统一释放），编排器按资源名从管理器的内置空间
          * 获取所需资源，响应消息写出器的写出处理器经装配期注入的资源提供者自取所需资源，
          * 由 {@link #close()} 按登记顺序释放。
          * <p>
@@ -363,8 +393,8 @@ public class HttpServerRuntime implements ServerRuntime {
                 throw new IllegalStateException("build() can only be called once on the same Builder");
             }
             log.info("Assembling http request runtime...");
-            // 应用持有的资源管理器：装配期创建的可关闭资源经托管通道逐个登记进来，
-            // 内置资源在构建时一次性传入，关闭时按登记顺序统一释放，
+            // 应用持有的资源管理器：装配期创建的可关闭资源与托管适配器、应用登记的自定义资源
+            // 按构建时的登记顺序释放；内置资源在构建时一次性传入，排在链式登记的资源之后，
             // 使用方按ResourceNames的资源名从内置空间获取
             ResourceManager.Builder resourceBuilder = new ResourceManager.Builder();
             // 路由生产：以本建造者的json序列化器装配登记表，使路由侧与结果转化侧共用同一序列化实例
@@ -375,6 +405,10 @@ public class HttpServerRuntime implements ServerRuntime {
             Middleware middlewareChain = linkMiddlewareChain(routeHandlerManager);
             // 中间件链销毁适配器以托管资源登记，保证应用关闭时中间件的destroy先于线程池的关闭执行
             resourceBuilder.addManaged(() -> destroyMiddlewareChain(middlewareChain));
+            // 应用登记的自定义资源在销毁适配器之后登记，使中间件的destroy先于自定义资源释放
+            for (PendingResource customResource : customResources) {
+                resourceBuilder.addResource(customResource.resourceName(), customResource.resource());
+            }
             // 线程池执行器作为内置资源随构建一次性传入，
             // 传入顺序即释放顺序，请求微任务执行器在任务卸载执行器之前登记
             Map<String, AutoCloseable> builtinResources = new LinkedHashMap<>();

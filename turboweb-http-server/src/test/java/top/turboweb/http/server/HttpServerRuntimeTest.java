@@ -31,6 +31,7 @@ import top.turboweb.http.testkit.RecordingMiddleware;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.serializer.JsonSerializer;
 import top.turboweb.server.runtime.ResourceException;
+import top.turboweb.server.runtime.ResourceProvider;
 
 import java.lang.reflect.Field;
 import java.nio.charset.Charset;
@@ -251,6 +252,70 @@ class HttpServerRuntimeTest {
         runtime.close();
 
         assertTrue(executor.closed, "任务卸载执行器是系统内置资源，传入的实例由框架随应用关闭统一释放");
+    }
+
+    // ---------- 应用登记自定义资源 ----------
+
+    @Test
+    void customResourceIsVisibleToMiddlewareAndReleasedOnClose() {
+        List<String> events = new ArrayList<>();
+        ProbeResource resource = new ProbeResource(events);
+        ResourceProbeMiddleware mw = new ResourceProbeMiddleware(events);
+        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+                .sessionManager(new NoopSessionManager())
+                .resource("probe", resource)
+                .middleware(mw)
+                .build();
+
+        assertSame(resource, runtime.getResourceManager().getResource("probe"),
+                "应用登记的自定义资源进入资源管理器的自定义空间");
+        assertSame(resource, runtime.getResourceManager().getResource(ProbeResource.class),
+                "自定义空间按类型查询可取到登记的唯一实例");
+        assertSame(resource, mw.fetched, "中间件在 init 阶段经资源提供者取到自定义资源");
+        events.clear();
+
+        runtime.close();
+
+        assertEquals(List.of("destroy:mw", "close:probe"), events,
+                "释放顺序为中间件销毁在前、自定义资源关闭在后");
+        assertTrue(resource.closed, "自定义资源由框架随应用关闭统一释放");
+    }
+
+    @Test
+    void customResourceRegistrationIsValidatedAtBuild() {
+        HttpServerRuntime.Builder blankName = new HttpServerRuntime.Builder()
+                .sessionManager(new NoopSessionManager())
+                .resource(" ", new ProbeResource(new ArrayList<>()));
+        assertThrows(IllegalArgumentException.class, blankName::build, "名字为空的资源在构建时被拒绝");
+
+        HttpServerRuntime.Builder duplicateName = new HttpServerRuntime.Builder()
+                .sessionManager(new NoopSessionManager())
+                .resource("same", new ProbeResource(new ArrayList<>()))
+                .resource("same", new ProbeResource(new ArrayList<>()));
+        assertThrows(IllegalArgumentException.class, duplicateName::build, "名字重复在构建时被拒绝");
+
+        ProbeResource duplicated = new ProbeResource(new ArrayList<>());
+        HttpServerRuntime.Builder duplicateInstance = new HttpServerRuntime.Builder()
+                .sessionManager(new NoopSessionManager())
+                .resource("first", duplicated)
+                .resource("second", duplicated);
+        assertThrows(IllegalArgumentException.class, duplicateInstance::build, "同一实例重复登记在构建时被拒绝");
+
+        HttpServerRuntime.Builder nullResource = new HttpServerRuntime.Builder()
+                .sessionManager(new NoopSessionManager())
+                .resource("null-resource", null);
+        assertThrows(NullPointerException.class, nullResource::build, "资源为null在构建时被拒绝");
+    }
+
+    @Test
+    void customResourceDuplicateOfBuiltinIsRejectedAtBuild() {
+        DirectOffloadExecutor executor = new DirectOffloadExecutor();
+        HttpServerRuntime.Builder builder = new HttpServerRuntime.Builder()
+                .sessionManager(new NoopSessionManager())
+                .taskOffloadExecutor(executor)
+                .resource("executor", executor);
+        assertThrows(IllegalArgumentException.class, builder::build,
+                "自定义资源与内置资源是同一实例时在构建时拒绝");
     }
 
     // ---------- 装配后中间件链被锁定 ----------
@@ -506,6 +571,57 @@ class HttpServerRuntimeTest {
         @Override
         public void close() {
             closed = true;
+        }
+    }
+
+    /**
+     * 自定义资源夹具：关闭时记录事件并置关闭标记，用于断言自定义资源由应用统一释放，
+     * 以及它与中间件销毁的先后顺序。
+     */
+    private static final class ProbeResource implements AutoCloseable {
+
+        private final List<String> events;
+
+        private boolean closed = false;
+
+        ProbeResource(List<String> events) {
+            this.events = events;
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            events.add("close:probe");
+        }
+    }
+
+    /**
+     * 资源取用中间件夹具：在 init 阶段从资源提供者取名为 probe 的自定义资源，
+     * 用于断言应用登记的资源对中间件初始化期的查询可见。
+     */
+    private static final class ResourceProbeMiddleware extends Middleware {
+
+        private final List<String> events;
+
+        private AutoCloseable fetched;
+
+        ResourceProbeMiddleware(List<String> events) {
+            this.events = events;
+        }
+
+        @Override
+        public void init(ResourceProvider resourceProvider) {
+            fetched = resourceProvider.getResource("probe");
+        }
+
+        @Override
+        public Object invoke(HttpContext ctx) {
+            return next(ctx);
+        }
+
+        @Override
+        public void destroy() {
+            events.add("destroy:mw");
         }
     }
 
