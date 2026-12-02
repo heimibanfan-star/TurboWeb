@@ -7,7 +7,7 @@ import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.concurrent.thread.ElasticMicroTaskExecutor;
+import top.turboweb.concurrent.thread.PlatformThreadMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
 import top.turboweb.http.context.HttpContext;
@@ -200,7 +200,7 @@ class HttpServerRuntimeTest {
     }
 
     @Test
-    void taskOffloadPoolRegisteredAsElasticMicroTaskExecutor() throws Exception {
+    void taskOffloadPoolRegisteredAsPlatformThreadMicroTaskExecutor() throws Exception {
         HttpServerRuntime runtime = new HttpServerRuntime.Builder()
                 .sessionManager(new NoopSessionManager())
                 .build();
@@ -208,8 +208,8 @@ class HttpServerRuntimeTest {
         MicroTaskExecutor offloadPool = runtime.getResourceManager()
                 .getBuiltinResource(ResourceNames.TASK_OFFLOAD_THREAD_POOL, MicroTaskExecutor.class);
 
-        assertInstanceOf(ElasticMicroTaskExecutor.class, offloadPool,
-                "任务卸载线程池以弹性微任务执行器装配");
+        assertInstanceOf(PlatformThreadMicroTaskExecutor.class, offloadPool,
+                "任务卸载线程池以平台线程微任务执行器装配");
         runtime.close();
     }
 

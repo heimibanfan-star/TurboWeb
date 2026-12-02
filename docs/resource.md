@@ -53,7 +53,7 @@
 | 常量 | 资源名 | 类型 | 承载的任务 | 替换方式 |
 | --- | --- | --- | --- | --- |
 | `MICRO_TASK_EXECUTOR` | `microTaskExecutor` | `VirtualThreadMicroTaskExecutor`（`MicroTaskExecutor` 接口） | 请求编排任务：中间件链、控制器、内容解析与参数绑定 | 不可整体替换，行为经 `HttpConfig` 的调度限流参数调整 |
-| `TASK_OFFLOAD_THREAD_POOL` | `taskOffloadThreadPool` | `MicroTaskExecutor` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `HttpServerRuntime.builder().taskOffloadExecutor(...)` 整体替换；未传入时为 `ElasticMicroTaskExecutor.of("task-offload-micro-task")` |
+| `TASK_OFFLOAD_THREAD_POOL` | `taskOffloadThreadPool` | `MicroTaskExecutor` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `HttpServerRuntime.builder().taskOffloadExecutor(...)` 整体替换；未传入时为 `PlatformThreadMicroTaskExecutor.of("task-offload-micro-task")` |
 
 按接口类型取用即可，不必依赖具体实现类：
 

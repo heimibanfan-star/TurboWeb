@@ -3,7 +3,7 @@ package top.turboweb.http.server;
 import io.netty.channel.ChannelPipeline;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
-import top.turboweb.concurrent.thread.ElasticMicroTaskExecutor;
+import top.turboweb.concurrent.thread.PlatformThreadMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
 import top.turboweb.http.middleware.Middleware;
@@ -227,7 +227,7 @@ public class HttpServerRuntime implements ServerRuntime {
          */
         private HttpConfig httpConfig = HttpConfig.builder().build();
         /**
-         * 任务卸载执行器，未传入时装配创建弹性微任务执行器承载流式续流
+         * 任务卸载执行器，未传入时装配创建平台线程微任务执行器承载流式续流
          */
         private MicroTaskExecutor taskOffloadExecutor = null;
         /**
@@ -339,13 +339,13 @@ public class HttpServerRuntime implements ServerRuntime {
         /**
          * 替换任务卸载执行器：承载流式响应写出凭据的完成任务，使流式续流脱离写出落定线程。
          * 任务体可能长时间阻塞（用户的流式产出源在续流中执行），须选用能容忍阻塞的执行器形态：
-         * 阻塞集中在网络IO等待可传虚拟线程实现，磁盘IO或CPU密集宜用弹性线程池；
+         * 阻塞集中在网络IO等待可传虚拟线程实现，磁盘IO或CPU密集宜用平台线程池；
          * 传入的执行器须保证已受理任务不丢失，拒收经凭据以 {@link java.util.concurrent.RejectedExecutionException}
          * 异常完成上报。
          * <p>
          * 传入的执行器按 {@link ResourceNames#TASK_OFFLOAD_THREAD_POOL} 登记进资源空间供写出处理器
          * 按名取用，由框架随应用关闭统一释放，应用无须自行关闭；
-         * 不传入时装配创建弹性微任务执行器，同样随应用关闭释放
+         * 不传入时装配创建平台线程微任务执行器，同样随应用关闭释放
          *
          * @param taskOffloadExecutor 任务卸载执行器，不能为null
          */
@@ -416,11 +416,11 @@ public class HttpServerRuntime implements ServerRuntime {
             VirtualThreadMicroTaskExecutor virtualThreadResource = createVirtualThreadResource();
             builtinResources.put(ResourceNames.MICRO_TASK_EXECUTOR, virtualThreadResource);
             // 任务卸载执行器承载流式响应写出凭据的完成任务，使流式续流脱离写出落定线程：
-            // 未传入时以弹性微任务执行器装配，传入的执行器原样登记；
+            // 未传入时以平台线程微任务执行器装配，传入的执行器原样登记；
             // 二者同为系统内置资源，由框架随应用关闭统一释放
             MicroTaskExecutor taskOffload = this.taskOffloadExecutor != null
                     ? this.taskOffloadExecutor
-                    : ElasticMicroTaskExecutor.of("task-offload-micro-task");
+                    : PlatformThreadMicroTaskExecutor.of("task-offload-micro-task");
             builtinResources.put(ResourceNames.TASK_OFFLOAD_THREAD_POOL, taskOffload);
             ResourceManager resourceManager = resourceBuilder.build(builtinResources);
             // 资源管理器就绪后初始化中间件链并锁定：init 只注入资源提供者，链结构不外泄
