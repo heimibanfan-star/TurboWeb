@@ -335,17 +335,20 @@ public abstract class VirtualThreadMicroTaskExecutor implements MicroTaskExecuto
                 return null;
             }
             return startThread(() -> {
-                boolean acquired;
+                boolean acquired = false;
                 try {
                     acquired = awaitPermission();
                 } finally {
+                    // 离开等待即归还挂起额度；未取得资源的离开方式（预算耗尽、被中断、
+                    // 等待中抛出异常或错误）统一在等待线程以未受理收尾，异常与错误继续向上传播
                     suspendThreads.decrementAndGet();
+                    if (!acquired) {
+                        FinallyCallbackGuard.run(finallyHandler,
+                                new FinallySignal(FinallySignal.CallbackThread.WORKER, FinallyType.NOT_ACCEPT));
+                    }
                 }
                 if (acquired) {
                     executeWithPermit(withExecuteFinally(task, finallyHandler));
-                } else {
-                    FinallyCallbackGuard.run(finallyHandler,
-                            new FinallySignal(FinallySignal.CallbackThread.WORKER, FinallyType.NOT_ACCEPT));
                 }
             }, suspendThreads::decrementAndGet, finallyHandler);
         }
