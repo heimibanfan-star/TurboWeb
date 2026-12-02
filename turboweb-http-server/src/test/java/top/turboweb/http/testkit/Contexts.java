@@ -6,8 +6,10 @@ import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
+import top.turboweb.server.runtime.ResourceManager;
 
 import java.nio.charset.Charset;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 /**
@@ -63,6 +65,7 @@ public final class Contexts {
         if (HttpMethod.HEAD == request.method()) {
             return null;
         }
-        return new HttpContentParserManager(defaultCharset, List.of()).parse(request);
+        return new HttpContentParserManager(defaultCharset, List.of(),
+                new ResourceManager.Builder().build(new LinkedHashMap<>())).parse(request);
     }
 }

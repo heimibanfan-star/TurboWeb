@@ -2,6 +2,7 @@ package top.turboweb.http.orchestrator.parser;
 
 import io.netty.handler.codec.http.FullHttpRequest;
 import top.turboweb.http.core.ContentType;
+import top.turboweb.server.runtime.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.util.HashMap;
@@ -30,6 +31,9 @@ import java.util.Set;
  *
  * <p>本管理器构造后只读，可跨请求共享、多线程并发调用；产出的内容对象按请求单线程使用，
  * 其中持有资源的实现（实现 {@link AutoCloseable}）由请求编排器在请求处理结束后关闭。
+ *
+ * <p><b>资源注入：</b>注册校验通过后，构造期按内置在前、自定义在后的顺序对每个解析器
+ * 调用一次 {@link HttpContentParser#init(ResourceProvider)}，注入与管理器相同的资源提供者。
  */
 public class HttpContentParserManager {
 
@@ -43,16 +47,24 @@ public class HttpContentParserManager {
     private final Charset defaultCharset;
 
     /**
-     * 建立解析器管理器并注册自定义解析器。
+     * 建立解析器管理器，注册自定义解析器并向全部解析器注入资源提供者。
+     * <p>
+     * 注册校验通过后，按内置在前、自定义在后的顺序对每个解析器调用一次
+     * {@link HttpContentParser#init(ResourceProvider)}；任一解析器初始化抛出异常时
+     * 异常原样传播，构造失败。
+     * </p>
      *
-     * @param defaultCharset 请求头未声明 charset 时的缺省解码编码，不能为空
-     * @param customParsers  用户自定义的解析器列表，可为空列表但不能为 {@code null}
-     * @throws NullPointerException      当 {@code defaultCharset} 或 {@code customParsers} 为 {@code null} 时抛出
+     * @param defaultCharset   请求头未声明 charset 时的缺省解码编码，不能为空
+     * @param customParsers    用户自定义的解析器列表，可为空列表但不能为 {@code null}
+     * @param resourceProvider 资源提供者，注入给全部解析器，不能为 {@code null}
+     * @throws NullPointerException      当任一参数为 {@code null} 时抛出
      * @throws IllegalArgumentException  当自定义解析器声明的类型与内置类型冲突，或多个自定义解析器声明同一类型时抛出
      */
-    public HttpContentParserManager(Charset defaultCharset, List<HttpContentParser> customParsers) {
+    public HttpContentParserManager(Charset defaultCharset, List<HttpContentParser> customParsers,
+                                    ResourceProvider resourceProvider) {
         this.defaultCharset = Objects.requireNonNull(defaultCharset, "defaultCharset can not be null");
         Objects.requireNonNull(customParsers, "customParsers can not be null");
+        Objects.requireNonNull(resourceProvider, "resourceProvider can not be null");
         this.builtinParsers = List.of(new FormContentParser(), new JsonContentParser());
 
         Set<String> builtinTypes = new HashSet<>();
@@ -75,6 +87,13 @@ public class HttpContentParserManager {
             }
         }
         this.customParsers = registered;
+        // 注册校验通过后统一注入资源：内置在前、自定义按传入顺序，每个解析器恰调用一次
+        for (HttpContentParser parser : this.builtinParsers) {
+            parser.init(resourceProvider);
+        }
+        for (HttpContentParser parser : customParsers) {
+            parser.init(resourceProvider);
+        }
     }
 
     /**

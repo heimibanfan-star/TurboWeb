@@ -2,6 +2,7 @@ package top.turboweb.http.orchestrator.parser;
 
 import io.netty.handler.codec.http.FullHttpRequest;
 import top.turboweb.http.core.ContentType;
+import top.turboweb.server.runtime.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.util.Set;
@@ -20,6 +21,18 @@ public interface HttpContentParser {
      * @return 支持的类型集合，至少一个；集合内的 MIME 类型用于路由匹配与注册冲突判定
      */
     Set<ContentType> contentTypes();
+
+    /**
+     * 初始化解析器的资源来源。
+     * <p>
+     * 装配期调用一次，注入资源提供者供实现按需取用系统内置或自定义资源。
+     * 默认空实现，只有依赖装配期资源的解析器才需要覆写。
+     * </p>
+     *
+     * @param resourceProvider 资源提供者，只读查询视图，不含释放操作
+     */
+    default void init(ResourceProvider resourceProvider) {
+    }
 
     /**
      * 解析请求体为内容对象。

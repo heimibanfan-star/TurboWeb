@@ -26,6 +26,7 @@ import top.turboweb.http.session.BackHoleSessionManager;
 import top.turboweb.http.testkit.Stubs;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.server.runtime.ResourceManager;
+import top.turboweb.server.runtime.ResourceProvider;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -57,6 +58,11 @@ class OrchestrationChannelHandlerTest {
         }
     }
 
+    /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源 */
+    private static ResourceProvider emptyResourceProvider() {
+        return new ResourceManager.Builder().build(new LinkedHashMap<>());
+    }
+
     /** 装配九组件齐备的真实编排器：同步微任务执行器、捕获上下文的中间件 */
     private static RequestOrchestrator orchestrator(List<HttpContext> contexts) {
         return RequestOrchestrator.builder()
@@ -68,7 +74,7 @@ class OrchestrationChannelHandlerTest {
                 .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
                 .sessionManagerHolder(() -> new BackHoleSessionManager())
                 .defaultCharset(StandardCharsets.UTF_8)
-                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, List.of()))
+                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), emptyResourceProvider()))
                 .build();
     }
 

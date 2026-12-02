@@ -438,7 +438,7 @@ public class HttpServerRuntime implements ServerRuntime {
                             Set.copyOf(this.exceptionHandlers), httpConfig.isShowExceptionStack()))
                     .sessionManagerHolder(createSessionManagerHolder())
                     .defaultCharset(httpConfig.getDefaultCharset())
-                    .contentParserManager(new HttpContentParserManager(httpConfig.getDefaultCharset(), this.contentParsers))
+                    .contentParserManager(new HttpContentParserManager(httpConfig.getDefaultCharset(), this.contentParsers, resourceManager))
                     .build();
             OrchestrationChannelHandler schedulerHandler = OrchestrationChannelHandler.builder()
                     .orchestrator(orchestrator)

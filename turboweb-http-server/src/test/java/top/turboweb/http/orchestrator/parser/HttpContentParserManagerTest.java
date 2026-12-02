@@ -8,16 +8,22 @@ import top.turboweb.http.core.ContentType;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.testkit.Requests;
+import top.turboweb.server.runtime.ResourceManager;
+import top.turboweb.server.runtime.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link HttpContentParserManager} 的内容类型路由：内置解析器优先、自定义解析器次之、
@@ -36,14 +42,20 @@ class HttpContentParserManagerTest {
                 MULTIPART_BODY, StandardCharsets.UTF_8);
     }
 
-    private static HttpContentParserManager manager() {
-        return new HttpContentParserManager(StandardCharsets.UTF_8, List.of());
+    /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源。 */
+    private static ResourceProvider provider() {
+        return new ResourceManager.Builder().build(new LinkedHashMap<>());
     }
 
-    /** 自定义解析器测试桩：记录收到的缺省字符集，返回标记内容以证实路由落点。 */
+    private static HttpContentParserManager manager() {
+        return new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), provider());
+    }
+
+    /** 自定义解析器测试桩：记录收到的缺省字符集与资源提供者，返回标记内容以证实路由落点。 */
     private static final class MarkerParser implements HttpContentParser {
         private final Set<ContentType> types;
         private Charset seenCharset;
+        private ResourceProvider seenProvider;
 
         MarkerParser(String mimeType) {
             this.types = Set.of(ContentType.create(mimeType));
@@ -52,6 +64,11 @@ class HttpContentParserManagerTest {
         @Override
         public Set<ContentType> contentTypes() {
             return types;
+        }
+
+        @Override
+        public void init(ResourceProvider resourceProvider) {
+            this.seenProvider = resourceProvider;
         }
 
         @Override
@@ -67,15 +84,22 @@ class HttpContentParserManagerTest {
     @Test
     void nullDefaultCharsetIsRejected() {
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new HttpContentParserManager(null, List.of()));
+                () -> new HttpContentParserManager(null, List.of(), provider()));
         assertEquals("defaultCharset can not be null", ex.getMessage());
     }
 
     @Test
     void nullCustomParsersIsRejected() {
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new HttpContentParserManager(StandardCharsets.UTF_8, null));
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, null, provider()));
         assertEquals("customParsers can not be null", ex.getMessage());
+    }
+
+    @Test
+    void nullResourceProviderIsRejected() {
+        NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), null));
+        assertEquals("resourceProvider can not be null", ex.getMessage());
     }
 
     @Test
@@ -153,7 +177,7 @@ class HttpContentParserManagerTest {
                 "{\"n\":\"张三\"}", Charset.forName("GBK"));
         try {
             HttpContentParserManager gbkManager =
-                    new HttpContentParserManager(Charset.forName("GBK"), List.of());
+                    new HttpContentParserManager(Charset.forName("GBK"), List.of(), provider());
             assertEquals("{\"n\":\"张三\"}", assertInstanceOf(String.class, gbkManager.parse(req)));
         } finally {
             Requests.release(req);
@@ -196,7 +220,7 @@ class HttpContentParserManagerTest {
     void customParserRoutesByNormalizedType() {
         MarkerParser parser = new MarkerParser("Application/XML");
         HttpContentParserManager manager =
-                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(parser));
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(parser), provider());
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "APPLICATION/XML",
                 "<a/>", StandardCharsets.UTF_8);
         try {
@@ -210,14 +234,17 @@ class HttpContentParserManagerTest {
     @Test
     void customParserReceivesManagerDefaultCharset() {
         MarkerParser parser = new MarkerParser("application/xml");
+        ResourceProvider resourceProvider = provider();
         HttpContentParserManager manager =
-                new HttpContentParserManager(Charset.forName("GBK"), List.of(parser));
+                new HttpContentParserManager(Charset.forName("GBK"), List.of(parser), resourceProvider);
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
                 "<a/>", StandardCharsets.UTF_8);
         try {
             manager.parse(req);
             assertEquals(Charset.forName("GBK"), parser.seenCharset,
                     "管理器把装配期缺省字符集透传给自定义解析器");
+            assertSame(resourceProvider, parser.seenProvider,
+                    "管理器把构造期资源提供者注入自定义解析器");
         } finally {
             Requests.release(req);
         }
@@ -227,7 +254,7 @@ class HttpContentParserManagerTest {
     void customParserConflictingWithBuiltinIsRejected() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> new HttpContentParserManager(StandardCharsets.UTF_8,
-                        List.of(new MarkerParser("application/json"))));
+                        List.of(new MarkerParser("application/json")), provider()));
         assertEquals("custom parser content type application/json conflicts with builtin parser",
                 ex.getMessage());
     }
@@ -236,8 +263,84 @@ class HttpContentParserManagerTest {
     void duplicateCustomParsersAreRejected() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> new HttpContentParserManager(StandardCharsets.UTF_8,
-                        List.of(new MarkerParser("application/xml"), new MarkerParser("APPLICATION/XML"))));
+                        List.of(new MarkerParser("application/xml"), new MarkerParser("APPLICATION/XML")), provider()));
         assertEquals("duplicate custom parser for content type application/xml", ex.getMessage());
+    }
+
+    /** 记录初始化次数、收到的资源提供者与跨解析器的初始化次序。 */
+    private static class InitRecordingParser implements HttpContentParser {
+        private final Set<ContentType> types;
+        private final String name;
+        private final List<String> order;
+        private ResourceProvider seenProvider;
+        private int initCount;
+
+        InitRecordingParser(String mimeType, String name, List<String> order) {
+            this.types = Set.of(ContentType.create(mimeType));
+            this.name = name;
+            this.order = order;
+        }
+
+        @Override
+        public Set<ContentType> contentTypes() {
+            return types;
+        }
+
+        @Override
+        public void init(ResourceProvider resourceProvider) {
+            this.seenProvider = resourceProvider;
+            this.initCount++;
+            order.add(name);
+        }
+
+        @Override
+        public Object parse(FullHttpRequest request, Charset defaultCharset) {
+            return new MarkerContent();
+        }
+    }
+
+    @Test
+    void initInjectsProviderIntoCustomParsersInRegistrationOrder() {
+        ResourceProvider resourceProvider = provider();
+        List<String> order = new ArrayList<>();
+        InitRecordingParser first = new InitRecordingParser("application/one", "first", order);
+        InitRecordingParser second = new InitRecordingParser("application/two", "second", order);
+
+        new HttpContentParserManager(StandardCharsets.UTF_8, List.of(first, second), resourceProvider);
+
+        assertEquals(List.of("first", "second"), order, "自定义解析器按传入顺序初始化");
+        assertSame(resourceProvider, first.seenProvider, "解析器收到管理器构造时的资源提供者");
+        assertSame(resourceProvider, second.seenProvider, "每个解析器收到同一资源提供者");
+        assertEquals(1, first.initCount, "每个解析器恰初始化一次");
+        assertEquals(1, second.initCount, "每个解析器恰初始化一次");
+    }
+
+    @Test
+    void initFailureFailsConstruction() {
+        InitRecordingParser failing = new InitRecordingParser("application/one", "failing", new ArrayList<>()) {
+            @Override
+            public void init(ResourceProvider resourceProvider) {
+                super.init(resourceProvider);
+                throw new IllegalStateException("init boom");
+            }
+        };
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(failing), provider()));
+
+        assertEquals("init boom", ex.getMessage(), "解析器初始化异常原样传播，构造失败");
+    }
+
+    @Test
+    void registrationFailureSkipsParserInitialization() {
+        List<String> order = new ArrayList<>();
+        InitRecordingParser conflicting = new InitRecordingParser("application/json", "conflicting", order);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(conflicting), provider()));
+
+        assertTrue(order.isEmpty(), "注册校验失败时不调用任何解析器的初始化");
+        assertEquals(0, conflicting.initCount, "冲突解析器未被初始化");
     }
 
     @Test

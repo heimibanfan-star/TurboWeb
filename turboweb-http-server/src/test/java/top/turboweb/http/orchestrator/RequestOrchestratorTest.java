@@ -29,6 +29,7 @@ import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.testkit.Stubs;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.server.runtime.ResourceManager;
+import top.turboweb.server.runtime.ResourceProvider;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
@@ -58,9 +59,14 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class RequestOrchestratorTest {
 
+    /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源。 */
+    private static ResourceProvider emptyResourceProvider() {
+        return new ResourceManager.Builder().build(new LinkedHashMap<>());
+    }
+
     /** 内置解析器构成的内容解析器管理器（UTF-8 缺省字符集、无自定义解析器）。 */
     private static HttpContentParserManager contentParserManager() {
-        return new HttpContentParserManager(StandardCharsets.UTF_8, List.of());
+        return new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), emptyResourceProvider());
     }
 
     /** 测试资源管理器：以内置空间登记给定微任务执行器与同步卸载执行器，供编排器与写出器管理器按名获取。 */
@@ -401,7 +407,7 @@ class RequestOrchestratorTest {
                 .corsConfig(HttpCorsConfig.builder().build())
                 .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
                 .sessionManagerHolder(() -> new BackHoleSessionManager())                .defaultCharset(gbk)
-                .contentParserManager(new HttpContentParserManager(gbk, List.of()))
+                .contentParserManager(new HttpContentParserManager(gbk, List.of(), emptyResourceProvider()))
                 .build();
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
@@ -778,7 +784,8 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         ContextCapturingMiddleware chain = new ContextCapturingMiddleware();
         HttpContentParserManager parserManager =
-                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(new MarkedContentParser()));
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(new MarkedContentParser()),
+                        emptyResourceProvider());
         RequestOrchestrator orchestrator = builderWith(chain, parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "text/csv", "a,b", StandardCharsets.UTF_8);
 
@@ -904,7 +911,7 @@ class RequestOrchestratorTest {
         ContextCapturingMiddleware chain = new ContextCapturingMiddleware();
         ClosableProbeContent probe = new ClosableProbeContent();
         HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
-                List.of(new FixedContentParser(probe)));
+                List.of(new FixedContentParser(probe)), emptyResourceProvider());
         RequestOrchestrator orchestrator = builderWith(chain, parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
 
@@ -921,7 +928,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         ClosableProbeContent probe = new ClosableProbeContent();
         HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
-                List.of(new FixedContentParser(probe)));
+                List.of(new FixedContentParser(probe)), emptyResourceProvider());
         RequestOrchestrator orchestrator = builderWith(
                 new ThrowingMiddleware(new IllegalStateException("boom")), parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
