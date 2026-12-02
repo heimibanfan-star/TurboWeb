@@ -11,13 +11,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 平台线程微任务执行器，实现 {@link MicroTaskExecutor}：以固定上限的平台线程承载虚拟线程
+ * 有界微任务执行器，实现 {@link MicroTaskExecutor}：以固定数量的平台线程承载虚拟线程
  * 无法卸载的阻塞型任务，以及需要脱离事件循环执行的续跑任务。
  * <p>
- * 以 {@link ThreadPoolExecutor} 装配，核心线程数、最大线程数与队列容量由使用方给定：
- * 线程数未达核心线程数时直接新建线程，达到后任务进入队列，队列打满后扩容至最大线程数，
- * 线程数与队列皆满时拒绝受理。因此队列未满时并发执行量恒为核心线程数，最大线程数只在
- * 队列打满后作为兜底参与；核心线程允许超时回收，空闲时线程数可回落至零。
+ * 以 {@link ThreadPoolExecutor} 装配，线程数与队列容量由使用方给定：线程数未达上限时
+ * 直接新建线程，达到上限后任务进入队列，队列打满时拒绝受理。因此并发执行量恒为固定
+ * 线程数，不随队列压力扩容；线程常驻，不参与空闲超时回收。
  * <p>
  * 收尾语义：任务受理后执行完毕（正常返回或抛出异常）在承载执行的工作线程方以
  * {@link MicroTaskExecutor.FinallyType#EXECUTED} 收尾；执行器已关闭、线程数与队列皆满时
@@ -28,30 +27,26 @@ import java.util.concurrent.atomic.AtomicLong;
  * 正常返回时全部已受理任务都已完成收尾。重复调用为幂等操作。
  * <p>
  * 本类以<b>实例</b>为使用单位：线程池归属各实例，不共享全局任务状态，经静态工厂方法
- * {@link #of(String)} 或 {@link #of(String, int, int, int)} 创建即完成初始化，
- * 线程名前缀必传，容量参数由调用方指定或按默认配置派生。
+ * {@link #of(String)} 或 {@link #of(String, int, int)} 创建即完成初始化，
+ * 线程名前缀必传，线程数与队列容量由调用方指定或按默认配置派生。
  *
  * <pre>{@code
- * MicroTaskExecutor executor = PlatformThreadMicroTaskExecutor.of(
+ * MicroTaskExecutor executor = BoundedMicroTaskExecutor.of(
  *         "task-offload",  // 线程名称前缀
- *         8,      // 核心线程数
- *         16,     // 最大线程数
+ *         8,      // 线程数
  *         1024    // 队列容量
  * );
  * executor.submit(() -> doBlockingWork(), signal -> { });
  * executor.close();
  * }</pre>
  */
-public class PlatformThreadMicroTaskExecutor implements MicroTaskExecutor {
+public class BoundedMicroTaskExecutor implements MicroTaskExecutor {
 
     /** 默认队列容量 */
     private static final int DEFAULT_QUEUE_CAPACITY = 1024;
 
-    /** 默认核心线程数下限 */
-    private static final int MIN_CORE_THREAD_NUM = 8;
-
-    /** 空闲线程存活时间（分钟），核心线程与超额线程共用 */
-    private static final long KEEP_ALIVE_MINUTES = 5L;
+    /** 默认线程数下限 */
+    private static final int MIN_THREAD_NUM = 8;
 
     /**
      * 命名平台线程工厂：线程名以给定前缀加自增编号，线程为守护线程，
@@ -75,81 +70,72 @@ public class PlatformThreadMicroTaskExecutor implements MicroTaskExecutor {
         }
     }
 
-    /** 平台线程池：核心线程数、最大线程数与队列容量按消费方给定值装配 */
+    /** 平台线程池：线程数与队列容量按消费方给定值装配，线程数固定不扩容 */
     private final ThreadPoolExecutor threadPoolExecutor;
 
     /**
      * 构造平台线程微任务执行器，由静态工厂方法调用。
      * <p>
-     * 内部固定：存活时间5分钟、核心队列为 {@link ArrayBlockingQueue}、拒绝策略
-     * {@link ThreadPoolExecutor.AbortPolicy}、核心线程允许超时回收；工作线程以
-     * {@code threadName} 为名称前缀且为守护线程。
+     * 内部固定：线程数固定且常驻、核心队列为 {@link ArrayBlockingQueue}、拒绝策略
+     * {@link ThreadPoolExecutor.AbortPolicy}；工作线程以 {@code threadName} 为名称前缀且为守护线程。
      *
      * @param threadName    线程名称前缀，不能为null
-     * @param coreThreadNum 核心线程数，必须大于0
-     * @param maxThreadNum  最大线程数，不能小于核心线程数
+     * @param threadNum     工作线程数，必须大于0
      * @param queueCapacity 队列容量，必须大于0
      * @throws NullPointerException     threadName 为null
-     * @throws IllegalArgumentException 核心线程数或队列容量不大于0，或最大线程数小于核心线程数
+     * @throws IllegalArgumentException 线程数或队列容量不大于0
      */
-    private PlatformThreadMicroTaskExecutor(String threadName, int coreThreadNum, int maxThreadNum, int queueCapacity) {
+    private BoundedMicroTaskExecutor(String threadName, int threadNum, int queueCapacity) {
         Objects.requireNonNull(threadName, "threadName must not be null");
-        if (coreThreadNum <= 0) {
-            throw new IllegalArgumentException("coreThreadNum must be greater than 0");
-        }
-        if (maxThreadNum < coreThreadNum) {
-            throw new IllegalArgumentException("maxThreadNum must not be less than coreThreadNum");
+        if (threadNum <= 0) {
+            throw new IllegalArgumentException("threadNum must be greater than 0");
         }
         if (queueCapacity <= 0) {
             throw new IllegalArgumentException("queueCapacity must be greater than 0");
         }
         this.threadPoolExecutor = new ThreadPoolExecutor(
-                coreThreadNum,
-                maxThreadNum,
-                KEEP_ALIVE_MINUTES,
-                TimeUnit.MINUTES,
+                threadNum,
+                threadNum,
+                0L,
+                TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(queueCapacity),
                 new PlatformThreadFactory(threadName),
                 new ThreadPoolExecutor.AbortPolicy()
         );
-        // 核心线程同样允许超时回收，空闲时线程数可回落到0
-        this.threadPoolExecutor.allowCoreThreadTimeOut(true);
     }
 
     /**
      * 创建平台线程微任务执行器，容量与线程数按默认配置派生：
-     * 核心线程数为CPU核心数且最小为8，最大线程数为核心线程数的2倍，队列容量为1024。
+     * 线程数为CPU核心数且最小为8，队列容量为1024。
      *
      * @param threadName 线程名称前缀，不能为null
      * @return 新的平台线程微任务执行器
      * @throws NullPointerException threadName 为null
      */
-    public static PlatformThreadMicroTaskExecutor of(String threadName) {
+    public static BoundedMicroTaskExecutor of(String threadName) {
         int cpuNum = Runtime.getRuntime().availableProcessors();
-        int coreThreadNum = Math.max(MIN_CORE_THREAD_NUM, cpuNum);
-        return of(threadName, coreThreadNum, coreThreadNum * 2, DEFAULT_QUEUE_CAPACITY);
+        int threadNum = Math.max(MIN_THREAD_NUM, cpuNum);
+        return of(threadName, threadNum, DEFAULT_QUEUE_CAPACITY);
     }
 
     /**
      * 创建平台线程微任务执行器，线程名前缀与容量参数按给定值。
      *
      * @param threadName    线程名称前缀，不能为null
-     * @param coreThreadNum 核心线程数，必须大于0
-     * @param maxThreadNum  最大线程数，不能小于核心线程数
+     * @param threadNum     工作线程数，必须大于0
      * @param queueCapacity 队列容量，必须大于0
      * @return 新的平台线程微任务执行器
      * @throws NullPointerException     threadName 为null
-     * @throws IllegalArgumentException 核心线程数或队列容量不大于0，或最大线程数小于核心线程数
+     * @throws IllegalArgumentException 线程数或队列容量不大于0
      */
-    public static PlatformThreadMicroTaskExecutor of(String threadName, int coreThreadNum, int maxThreadNum,
-                                                     int queueCapacity) {
-        return new PlatformThreadMicroTaskExecutor(threadName, coreThreadNum, maxThreadNum, queueCapacity);
+    public static BoundedMicroTaskExecutor of(String threadName, int threadNum, int queueCapacity) {
+        return new BoundedMicroTaskExecutor(threadName, threadNum, queueCapacity);
     }
 
     /**
      * 提交任务执行，不返回承载线程。
      * <p>
-     * 线程数与队列皆满、或执行器已关闭时，在提交线程方以
+     * 队列已满、或执行器已关闭时，在提交线程方以
      * {@link MicroTaskExecutor.FinallyType#NOT_ACCEPT} 收尾，不抛异常；
      * 受理阶段抛出的非拒绝异常先以未受理收尾，原异常继续向提交方传播。
      *
@@ -164,7 +150,7 @@ public class PlatformThreadMicroTaskExecutor implements MicroTaskExecutor {
         try {
             threadPoolExecutor.execute(withExecuteFinally(task, finallyHandler));
         } catch (RejectedExecutionException e) {
-            // 线程数与队列皆满、或执行器已关闭：任务未开始执行，以未受理收尾
+            // 队列已满、或执行器已关闭：任务未开始执行，以未受理收尾
             notAccepted(finallyHandler);
         } catch (Throwable e) {
             // 受理阶段的非拒绝异常：先以未受理收尾，原异常继续向提交方传播

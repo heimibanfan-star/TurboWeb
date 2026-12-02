@@ -31,7 +31,7 @@ IO 线程只做入站搬运与最终的字节写出，中间件、控制器、�
 | 槽位 | 资源名 | 承载的任务 | 默认实现 | 替换方式 |
 | --- | --- | --- | --- | --- |
 | 请求微任务执行器 | `microTaskExecutor` | 请求编排任务：中间件链、控制器、内容解析与参数绑定 | `VirtualThreadMicroTaskExecutor`，按 `HttpConfig` 装配 | 不可整体替换，经 `HttpConfig` 的调度限流四参数调整行为 |
-| 任务卸载执行器 | `taskOffloadThreadPool` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `PlatformThreadMicroTaskExecutor.of("task-offload-micro-task")` | `HttpServerRuntime.builder().taskOffloadExecutor(...)` 整体替换 |
+| 任务卸载执行器 | `taskOffloadThreadPool` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` | `HttpServerRuntime.builder().taskOffloadExecutor(...)` 整体替换 |
 
 ### 1.3 请求微任务执行器
 
@@ -44,7 +44,7 @@ IO 线程只做入站搬运与最终的字节写出，中间件、控制器、�
 
 流式响应的写出按凭据链推进，凭据的完成任务交给任务卸载执行器调度：首部与每块响应体的写出凭据在它上面兑现，续流因此脱离写出落定线程，不必占住一条线程等网络。这是纯粹的短小、高频任务，与默认实现的形态匹配。
 
-默认实现是平台线程微任务执行器（`PlatformThreadMicroTaskExecutor`）：一个固定上限的平台线程池，核心线程允许超时回收，空闲可回落到 0。线程数在队列未满时恒为核心线程数，队列打满后才扩容至最大线程数，两者皆满时拒绝受理；关闭时经 `close()` 等待已受理任务执行完毕后释放。默认核心线程数为 CPU 核心数且最小为 8，最大线程数为核心线程数的 2 倍，队列容量为 1024，也可以用 `of(threadName, coreThreadNum, maxThreadNum, queueCapacity)` 显式指定。
+默认实现是有界微任务执行器（`BoundedMicroTaskExecutor`）：一个线程数固定的平台线程池，线程常驻、不参与空闲回收，并发执行量恒为固定线程数；超出线程数的任务进入队列，队列打满时拒绝受理，不随队列压力扩容；关闭时经 `close()` 等待已受理任务执行完毕后释放。默认线程数为 CPU 核心数且最小为 8，队列容量为 1024，也可以用 `of(threadName, threadNum, queueCapacity)` 显式指定。
 
 **替换写法**：
 
@@ -96,7 +96,7 @@ public interface MicroTaskExecutor extends AutoCloseable {
 | 实现 | 工厂 | 形态 | 适用 |
 | --- | --- | --- | --- |
 | `VirtualThreadMicroTaskExecutor` | `ofUnlimited(threadName)` / `ofLimited(resourceCount, maxSuspendThreadNum, timeout, threadName, fair)` | 每任务一个新虚拟线程；受限版以资源数约束并发，支持挂起排队与超时 | 要并发上限或排队语义时选 `ofLimited` |
-| `PlatformThreadMicroTaskExecutor` | `of(threadName)` / `of(threadName, coreThreadNum, maxThreadNum, queueCapacity)` | 固定上限的平台线程池，队列打满后扩容，空闲回落到 0 | 凭据类短任务，需要有限的排队缓冲而不是每个任务开虚拟线程 |
+| `BoundedMicroTaskExecutor` | `of(threadName)` / `of(threadName, threadNum, queueCapacity)` | 固定线程数的平台线程池，线程常驻，队列打满即拒绝 | 凭据类短任务，需要有限的排队缓冲而不是每个任务开虚拟线程 |
 | `ForkJoinMicroTaskExecutor` | `ofShared()` / `ofIsolated(threadName[, threadCount])` | 工作窃取池，共享单例或独立池 | CPU 型任务；WebSocket 文档用它作演示 |
 
 ## 2. 背压：写出侧的三道闸门
@@ -118,7 +118,7 @@ SSE 是长生命周期响应的特例：事件在写出开始前进内部缓冲�
 | 同时执行的请求上限 | `httpSchedulerLimitCount(n)` | `10000` |
 | 排队名额 | `httpSchedulerLimitCacheThread(n)` | `2000` |
 | 排队超时 | `httpSchedulerLimitTimeout(ms)` | `500` |
-| 任务卸载执行器整体替换 | `HttpServerRuntime.builder().taskOffloadExecutor(executor)` | `PlatformThreadMicroTaskExecutor.of("task-offload-micro-task")` |
+| 任务卸载执行器整体替换 | `HttpServerRuntime.builder().taskOffloadExecutor(executor)` | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` |
 | SSE 事件缓冲 | `new SseEmitter(capacity, ...)` | `32` |
 
 调度限流与在途上限各管一头：一个约束全服务同时执行的请求量，一个约束单条连接的积压深度；背压节流与在途窗口为 1 则保证每条连接的写出不超前于对端的消费能力。

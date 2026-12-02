@@ -9,7 +9,7 @@ import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import org.junit.jupiter.api.Test;
-import top.turboweb.concurrent.thread.PlatformThreadMicroTaskExecutor;
+import top.turboweb.concurrent.thread.BoundedMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.http.core.message.StatusLine;
 
@@ -121,7 +121,7 @@ class SequencedHttpConnectionTest {
         });
         SequencedHttpConnection connection = new SequencedHttpConnection(channel, 1);
         String prefix = "offload-probe";
-        PlatformThreadMicroTaskExecutor executor = PlatformThreadMicroTaskExecutor.of(prefix);
+        BoundedMicroTaskExecutor executor = BoundedMicroTaskExecutor.of(prefix);
         try {
             AtomicReference<String> headersThread = new AtomicReference<>();
             AtomicReference<String> bodyThread = new AtomicReference<>();
@@ -153,7 +153,7 @@ class SequencedHttpConnectionTest {
     void offloadedCredentialFailsWithRejectionWhenExecutorRefuses() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel();
         SequencedHttpConnection connection = new SequencedHttpConnection(channel, 1);
-        PlatformThreadMicroTaskExecutor executor = PlatformThreadMicroTaskExecutor.of("offload-probe-reject");
+        BoundedMicroTaskExecutor executor = BoundedMicroTaskExecutor.of("offload-probe-reject");
         executor.close();
         try {
             ExecutionException failure = assertThrows(ExecutionException.class,

@@ -3,7 +3,7 @@ package top.turboweb.http.server;
 import io.netty.channel.ChannelPipeline;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
-import top.turboweb.concurrent.thread.PlatformThreadMicroTaskExecutor;
+import top.turboweb.concurrent.thread.BoundedMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
 import top.turboweb.http.middleware.Middleware;
@@ -420,7 +420,7 @@ public class HttpServerRuntime implements ServerRuntime {
             // 二者同为系统内置资源，由框架随应用关闭统一释放
             MicroTaskExecutor taskOffload = this.taskOffloadExecutor != null
                     ? this.taskOffloadExecutor
-                    : PlatformThreadMicroTaskExecutor.of("task-offload-micro-task");
+                    : BoundedMicroTaskExecutor.of("task-offload-micro-task");
             builtinResources.put(ResourceNames.TASK_OFFLOAD_THREAD_POOL, taskOffload);
             ResourceManager resourceManager = resourceBuilder.build(builtinResources);
             // 资源管理器就绪后初始化中间件链并锁定：init 只注入资源提供者，链结构不外泄

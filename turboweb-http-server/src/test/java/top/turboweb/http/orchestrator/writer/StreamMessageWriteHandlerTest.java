@@ -3,7 +3,7 @@ package top.turboweb.http.orchestrator.writer;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
-import top.turboweb.concurrent.thread.PlatformThreadMicroTaskExecutor;
+import top.turboweb.concurrent.thread.BoundedMicroTaskExecutor;
 import top.turboweb.http.connection.SequencedHttpConnection;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.HttpResponseMessage;
@@ -394,7 +394,7 @@ class StreamMessageWriteHandlerTest {
     @Test
     void steadyStateGenerationRunsOnOffloadExecutorThread() throws Exception {
         String prefix = "stream-offload-probe";
-        PlatformThreadMicroTaskExecutor executor = PlatformThreadMicroTaskExecutor.of(prefix);
+        BoundedMicroTaskExecutor executor = BoundedMicroTaskExecutor.of(prefix);
         EmbeddedChannel channel = new EmbeddedChannel();
         try {
             // 资源名与登记侧共用常量

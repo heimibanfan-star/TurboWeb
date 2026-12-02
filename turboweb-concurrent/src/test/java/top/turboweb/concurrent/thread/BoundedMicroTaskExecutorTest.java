@@ -19,9 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 平台线程微任务执行器：参数校验、提交收尾语义、未受理收尾、队列满后扩容与关闭等待。
+ * 有界微任务执行器：参数校验、提交收尾语义、未受理收尾、固定线程数与关闭等待。
  */
-class PlatformThreadMicroTaskExecutorTest {
+class BoundedMicroTaskExecutorTest {
 
     /** 收集一次提交的收尾信号：既有收尾必达契约下，信号为 null 即收尾未发生。 */
     private static final class SignalCatcher implements MicroTaskExecutor.FinallyHandler {
@@ -51,15 +51,15 @@ class PlatformThreadMicroTaskExecutorTest {
         }
     }
 
-    /** 以固定名称前缀走全参静态工厂创建测试执行器。 */
-    private static PlatformThreadMicroTaskExecutor newExecutor(int coreThreadNum, int maxThreadNum, int queueCapacity) {
-        return PlatformThreadMicroTaskExecutor.of("platform-micro-test", coreThreadNum, maxThreadNum, queueCapacity);
+    /** 以固定名称前缀走两参静态工厂创建测试执行器。 */
+    private static BoundedMicroTaskExecutor newExecutor(int threadNum, int queueCapacity) {
+        return BoundedMicroTaskExecutor.of("platform-micro-test", threadNum, queueCapacity);
     }
 
     /** 读私有线程池，为默认配置派生值与线程数取值取证。 */
-    private static ThreadPoolExecutor threadPool(PlatformThreadMicroTaskExecutor executor) {
+    private static ThreadPoolExecutor threadPool(BoundedMicroTaskExecutor executor) {
         try {
-            Field f = PlatformThreadMicroTaskExecutor.class.getDeclaredField("threadPoolExecutor");
+            Field f = BoundedMicroTaskExecutor.class.getDeclaredField("threadPoolExecutor");
             f.setAccessible(true);
             return (ThreadPoolExecutor) f.get(executor);
         } catch (ReflectiveOperationException e) {
@@ -70,29 +70,26 @@ class PlatformThreadMicroTaskExecutorTest {
     @Test
     void nonPositiveArgumentsAreRejected() {
         IllegalArgumentException e1 = assertThrows(IllegalArgumentException.class,
-                () -> newExecutor(0, 1, 1));
-        assertEquals("coreThreadNum must be greater than 0", e1.getMessage());
+                () -> newExecutor(0, 1));
+        assertEquals("threadNum must be greater than 0", e1.getMessage());
         IllegalArgumentException e2 = assertThrows(IllegalArgumentException.class,
-                () -> newExecutor(2, 1, 1));
-        assertEquals("maxThreadNum must not be less than coreThreadNum", e2.getMessage());
-        IllegalArgumentException e3 = assertThrows(IllegalArgumentException.class,
-                () -> newExecutor(1, 1, 0));
-        assertEquals("queueCapacity must be greater than 0", e3.getMessage());
+                () -> newExecutor(1, 0));
+        assertEquals("queueCapacity must be greater than 0", e2.getMessage());
     }
 
     @Test
     void nullThreadNameIsRejectedByFactories() {
         NullPointerException e1 = assertThrows(NullPointerException.class,
-                () -> PlatformThreadMicroTaskExecutor.of(null));
+                () -> BoundedMicroTaskExecutor.of(null));
         assertEquals("threadName must not be null", e1.getMessage());
         NullPointerException e2 = assertThrows(NullPointerException.class,
-                () -> PlatformThreadMicroTaskExecutor.of(null, 1, 1, 1));
+                () -> BoundedMicroTaskExecutor.of(null, 1, 1));
         assertEquals("threadName must not be null", e2.getMessage());
     }
 
     @Test
     void constructorIsNotPubliclyExposed() {
-        for (Constructor<?> constructor : PlatformThreadMicroTaskExecutor.class.getDeclaredConstructors()) {
+        for (Constructor<?> constructor : BoundedMicroTaskExecutor.class.getDeclaredConstructors()) {
             assertFalse(Modifier.isPublic(constructor.getModifiers()),
                     "构造器不得对外暴露，实例创建须经静态工厂方法");
         }
@@ -101,20 +98,20 @@ class PlatformThreadMicroTaskExecutorTest {
     @Test
     void defaultFactoryDerivesSizesFromCpuCount() {
         int cpuNum = Runtime.getRuntime().availableProcessors();
-        int expectedCore = Math.max(8, cpuNum);
-        try (PlatformThreadMicroTaskExecutor executor = PlatformThreadMicroTaskExecutor.of("default-factory-test")) {
+        int expectedThreadNum = Math.max(8, cpuNum);
+        try (BoundedMicroTaskExecutor executor = BoundedMicroTaskExecutor.of("default-factory-test")) {
             ThreadPoolExecutor tpe = threadPool(executor);
-            assertEquals(expectedCore, tpe.getCorePoolSize(), "核心线程数默认为CPU核心数，最小为8");
-            assertEquals(expectedCore * 2, tpe.getMaximumPoolSize(), "最大线程数默认为核心线程数的2倍");
+            assertEquals(expectedThreadNum, tpe.getCorePoolSize(), "线程数默认为CPU核心数，最小为8");
+            assertEquals(expectedThreadNum, tpe.getMaximumPoolSize(), "最大线程数等于固定线程数");
             assertEquals(1024, tpe.getQueue().remainingCapacity(), "队列容量默认为1024");
-            assertTrue(tpe.allowsCoreThreadTimeOut(), "核心线程允许超时回收");
+            assertFalse(tpe.allowsCoreThreadTimeOut(), "线程常驻，不参与空闲超时回收");
         }
     }
 
     @Test
     void threadsAreNamedAfterGivenPrefix() throws Exception {
-        try (PlatformThreadMicroTaskExecutor executor =
-                     PlatformThreadMicroTaskExecutor.of("named-platform-test", 1, 2, 4)) {
+        try (BoundedMicroTaskExecutor executor =
+                     BoundedMicroTaskExecutor.of("named-platform-test", 1, 4)) {
             AtomicReference<String> workerName = new AtomicReference<>();
             CountDownLatch ran = new CountDownLatch(1);
             executor.submit(() -> {
@@ -130,7 +127,7 @@ class PlatformThreadMicroTaskExecutorTest {
 
     @Test
     void nullTaskOrHandlerThrowsNpeBeforeAnyQueueing() {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 2, 4);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 4);
         try {
             SignalCatcher catcher = new SignalCatcher();
             NullPointerException e1 = assertThrows(NullPointerException.class,
@@ -147,7 +144,7 @@ class PlatformThreadMicroTaskExecutorTest {
 
     @Test
     void submittedTaskRunsAndReportsExecutedOnWorkerThread() throws Exception {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 2, 4);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 4);
         CountDownLatch ran = new CountDownLatch(1);
         try {
             SignalCatcher catcher = new SignalCatcher();
@@ -168,7 +165,7 @@ class PlatformThreadMicroTaskExecutorTest {
 
     @Test
     void submitAfterCloseIsNotAcceptedWithoutThrowing() {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 2, 4);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 4);
         executor.close();
         AtomicInteger ran = new AtomicInteger();
         SignalCatcher catcher = new SignalCatcher();
@@ -182,7 +179,7 @@ class PlatformThreadMicroTaskExecutorTest {
     @Test
     @DisplayName("try-with-resources 走 close()，已受理任务跑完且重复关闭幂等")
     void closeWaitsForAcceptedTasksAndIsIdempotent() {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 2, 4);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 4);
         AtomicInteger executed = new AtomicInteger();
         SignalCatcher catcher = new SignalCatcher();
         try (executor) {
@@ -196,9 +193,9 @@ class PlatformThreadMicroTaskExecutorTest {
     }
 
     @Test
-    @DisplayName("线程数与队列皆满时以未受理收尾，不抛异常")
+    @DisplayName("线程固定且队列满时以未受理收尾，不抛异常")
     void submitRejectedWhenThreadsAndQueueAreFull() throws Exception {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 1, 1);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 1);
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch gate = new CountDownLatch(1);
         try {
@@ -212,39 +209,11 @@ class PlatformThreadMicroTaskExecutorTest {
             SignalCatcher rejected = new SignalCatcher();
             executor.submit(ran::incrementAndGet, rejected);
 
-            assertTrue(rejected.notAccepted(), "线程数与队列皆满时必须以未受理收尾");
+            assertTrue(rejected.notAccepted(), "队列已满时必须以未受理收尾");
             assertEquals(MicroTaskExecutor.FinallySignal.CallbackThread.SUBMITTER,
                     rejected.signal.callbackThread(), "未受理收尾必须发生在提交线程方");
             assertEquals(0, ran.get(), "未受理的任务不得执行");
-        } finally {
-            gate.countDown();
-            executor.close();
-        }
-    }
-
-    @Test
-    @DisplayName("队列满后扩容到最大线程数，队列未满时并发恒为核心线程数")
-    void maximumThreadNumTakesEffectOnlyWhenQueueIsFull() throws Exception {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 2, 1);
-        CountDownLatch started = new CountDownLatch(1);
-        CountDownLatch gate = new CountDownLatch(1);
-        CountDownLatch overflowRan = new CountDownLatch(1);
-        try {
-            executor.submit(() -> {
-                started.countDown();
-                await(gate);
-            }, new SignalCatcher());
-            assertTrue(started.await(5, TimeUnit.SECONDS), "阻塞任务必须已占住核心线程");
-            // 第二个任务进入队列：核心线程数已达，队列未满时不扩容
-            executor.submit(() -> await(gate), new SignalCatcher());
-            assertEquals(1, threadPool(executor).getPoolSize(), "队列未满时不得扩容");
-            // 第三个任务遇队列满：扩容到最大线程数并立即执行
-            SignalCatcher overflow = new SignalCatcher();
-            executor.submit(overflowRan::countDown, overflow);
-            assertTrue(overflowRan.await(5, TimeUnit.SECONDS), "队列满后必须扩容执行");
-            assertEquals(2, threadPool(executor).getPoolSize(), "扩容后的线程数不得超过最大线程数");
-            assertEquals(MicroTaskExecutor.FinallySignal.CallbackThread.WORKER,
-                    overflow.signal.callbackThread(), "扩容线程执行的收尾发生在工作线程方");
+            assertEquals(1, threadPool(executor).getPoolSize(), "线程数固定，不随队列压力扩容");
         } finally {
             gate.countDown();
             executor.close();
@@ -254,7 +223,7 @@ class PlatformThreadMicroTaskExecutorTest {
     @Test
     @DisplayName("收尾回调自身抛异常：工作线程不死亡重建，后续任务仍在同一承载线程执行")
     void callbackFailureDoesNotKillWorkerThread() throws Exception {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 2, 4);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 4);
         try {
             AtomicReference<String> firstWorker = new AtomicReference<>();
             AtomicReference<String> secondWorker = new AtomicReference<>();
@@ -288,7 +257,7 @@ class PlatformThreadMicroTaskExecutorTest {
     @Test
     @DisplayName("未受理收尾回调抛异常不向提交方传播")
     void notAcceptCallbackFailureDoesNotPropagate() throws Exception {
-        PlatformThreadMicroTaskExecutor executor = newExecutor(1, 1, 1);
+        BoundedMicroTaskExecutor executor = newExecutor(1, 1);
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch gate = new CountDownLatch(1);
         try {
