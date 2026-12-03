@@ -154,30 +154,32 @@ websocat ws://localhost:8080/ws/chat
 
 ## 4. 会话 API
 
-`WebSocketSession` 封装连接并提供发送能力，所有发送方法都是异步的：它们只把帧写入 Netty 管道，网络错误通过返回的 `ChannelFuture` 反映，不会在方法调用处抛出。
+`WebSocketSession` 封装连接并提供发送能力，发送与关闭方法都是异步的：它们只把帧写入 Netty 管道并立即返回，网络错误通过返回的 `CompletableFuture<Void>` 反映，不会在方法调用处抛出。
 
 | 方法 | 说明 |
 | --- | --- |
-| `sendText(String)` | 发送文本帧，返回 `ChannelFuture` |
-| `sendBinary(byte[])` | 发送二进制帧，返回 `ChannelFuture` |
-| `sendBinary(ByteBuf)` | 以 `ByteBuf` 发送二进制帧，返回 `ChannelFuture` |
-| `send(WebSocketFrame)` | 发送任意类型的帧，返回 `ChannelFuture` |
-| `sendPing()` | 发送空载荷 Ping 帧 |
-| `close()` | 关闭当前连接 |
+| `sendText(String)` | 发送文本帧，返回 `CompletableFuture<Void>` |
+| `sendBinary(byte[])` | 发送二进制帧，返回 `CompletableFuture<Void>` |
+| `sendBinary(ByteBuf)` | 以 `ByteBuf` 发送二进制帧，返回 `CompletableFuture<Void>` |
+| `send(WebSocketFrame)` | 发送任意类型的帧，返回 `CompletableFuture<Void>` |
+| `sendPing()` | 发送空载荷 Ping 帧，返回 `CompletableFuture<Void>` |
+| `close()` | 关闭当前连接，返回 `CompletableFuture<Void>` |
 | `path()` | 握手请求的 uri |
 | `headers()` | 握手请求的请求头 |
 | `remoteAddress()` | 客户端地址 |
 | `localAddress()` | 服务端本地地址 |
 
-需要确认发送结果时监听返回的 `ChannelFuture`：
+需要确认发送结果时等待返回的 `CompletableFuture<Void>`：
 
 ```java
-session.sendText("hello").addListener(future -> {
-    if (!future.isSuccess()) {
-        System.out.println("send failed: " + future.cause().getMessage());
+session.sendText("hello").whenComplete((ignored, error) -> {
+    if (error != null) {
+        System.out.println("send failed: " + error.getMessage());
     }
 });
 ```
+
+凭据在连接所属的事件循环线程上完成，回调中不要执行阻塞操作；需要脱离事件循环时使用带 Async 后缀的续流方法。
 
 会话不提供属性挂载入口。需要按连接保存业务状态时，由使用方自己维护映射，并在 `onClose` 中清理：
 

@@ -8,6 +8,7 @@ import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.websocketx.*;
 
 import java.net.SocketAddress;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 标准的 WebSocket 会话实现，封装 {@link Channel} 并提供 WebSocket 消息发送、
@@ -43,19 +44,23 @@ public class StandardWebSocketSession implements WebSocketSession{
 
     /**
      * 发送 WebSocket Ping 帧，用于心跳检测。
+     *
+     * @return 发送结果的异步凭据，Ping 帧完整写出后正常完成，发送失败时以异常结束
      */
     @Override
-    public void sendPing() {
+    public CompletableFuture<Void> sendPing() {
         PingWebSocketFrame pingWebSocketFrame = new PingWebSocketFrame(Unpooled.EMPTY_BUFFER);
-        channel.writeAndFlush(pingWebSocketFrame);
+        return toCredentials(channel.writeAndFlush(pingWebSocketFrame));
     }
 
     /**
      * 关闭当前 WebSocket 会话及底层 Netty 通道。
+     *
+     * @return 关闭结果的异步凭据，连接关闭完成时正常完成，关闭失败时以异常结束
      */
     @Override
-    public void close() {
-        channel.close();
+    public CompletableFuture<Void> close() {
+        return toCredentials(channel.close());
     }
 
     /**
@@ -82,22 +87,22 @@ public class StandardWebSocketSession implements WebSocketSession{
      * 异步发送文本消息到客户端。
      *
      * @param message 待发送的文本消息
-     * @return {@link ChannelFuture} 可用于监听发送结果
+     * @return 发送结果的异步凭据，文本消息完整写出后正常完成，发送失败时以异常结束
      */
     @Override
-    public ChannelFuture sendText(String message) {
+    public CompletableFuture<Void> sendText(String message) {
         TextWebSocketFrame textWebSocketFrame = new TextWebSocketFrame(message);
-        return channel.writeAndFlush(textWebSocketFrame);
+        return toCredentials(channel.writeAndFlush(textWebSocketFrame));
     }
 
     /**
      * 异步发送二进制消息到客户端。
      *
      * @param message 待发送的字节数组
-     * @return {@link ChannelFuture} 可用于监听发送结果
+     * @return 发送结果的异步凭据，二进制消息完整写出后正常完成，发送失败时以异常结束
      */
     @Override
-    public ChannelFuture sendBinary(byte[] message) {
+    public CompletableFuture<Void> sendBinary(byte[] message) {
         ByteBuf byteBuf = Unpooled.wrappedBuffer(message);
         return sendBinary(byteBuf);
     }
@@ -106,23 +111,23 @@ public class StandardWebSocketSession implements WebSocketSession{
      * 异步发送二进制消息到客户端。
      *
      * @param byteBuf 待发送的 {@link ByteBuf} 对象
-     * @return {@link ChannelFuture} 可用于监听发送结果
+     * @return 发送结果的异步凭据，二进制消息完整写出后正常完成，发送失败时以异常结束
      */
     @Override
-    public ChannelFuture sendBinary(ByteBuf byteBuf) {
+    public CompletableFuture<Void> sendBinary(ByteBuf byteBuf) {
         BinaryWebSocketFrame binaryWebSocketFrame = new BinaryWebSocketFrame(byteBuf);
-        return channel.writeAndFlush(binaryWebSocketFrame);
+        return toCredentials(channel.writeAndFlush(binaryWebSocketFrame));
     }
 
     /**
      * 异步发送任意类型的 WebSocket 帧。
      *
      * @param webSocketFrame 待发送的 {@link WebSocketFrame} 对象
-     * @return {@link ChannelFuture} 可用于监听发送结果
+     * @return 发送结果的异步凭据，帧完整写出后正常完成，发送失败时以异常结束
      */
     @Override
-    public ChannelFuture send(WebSocketFrame webSocketFrame) {
-        return channel.writeAndFlush(webSocketFrame);
+    public CompletableFuture<Void> send(WebSocketFrame webSocketFrame) {
+        return toCredentials(channel.writeAndFlush(webSocketFrame));
     }
 
     /**
@@ -143,5 +148,21 @@ public class StandardWebSocketSession implements WebSocketSession{
     @Override
     public HttpHeaders headers() {
         return headers;
+    }
+
+    /**
+     * 将 Netty 的写出凭据桥接为异步凭据：写出成功时正常完成，写出失败时以异常结束。
+     * 凭据在写出落定的线程上完成，即连接所属的事件循环线程。
+     */
+    private static CompletableFuture<Void> toCredentials(ChannelFuture writeFuture) {
+        CompletableFuture<Void> credentials = new CompletableFuture<>();
+        writeFuture.addListener(future -> {
+            if (future.cause() != null) {
+                credentials.completeExceptionally(future.cause());
+            } else {
+                credentials.complete(null);
+            }
+        });
+        return credentials;
     }
 }

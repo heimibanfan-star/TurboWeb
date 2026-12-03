@@ -1,7 +1,6 @@
 package top.turboweb.websocket;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelFuture;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.websocketx.WebSocketFrame;
@@ -10,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 记录全部发送与关闭调用的会话替身。
@@ -36,31 +36,31 @@ final class RecordingWebSocketSession implements WebSocketSession {
     }
 
     @Override
-    public ChannelFuture sendText(String message) {
+    public CompletableFuture<Void> sendText(String message) {
         calls.add("sendText");
         sent.add(message);
-        return null;
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override
-    public ChannelFuture sendBinary(byte[] message) {
+    public CompletableFuture<Void> sendBinary(byte[] message) {
         calls.add("sendBinary(byte[])");
         sent.add(message);
-        return null;
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override
-    public ChannelFuture sendBinary(ByteBuf byteBuf) {
+    public CompletableFuture<Void> sendBinary(ByteBuf byteBuf) {
         calls.add("sendBinary(ByteBuf)");
         sent.add(byteBuf);
-        return null;
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override
-    public ChannelFuture send(WebSocketFrame webSocketFrame) {
+    public CompletableFuture<Void> send(WebSocketFrame webSocketFrame) {
         calls.add("send");
         sent.add(webSocketFrame);
-        return null;
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override
@@ -74,13 +74,15 @@ final class RecordingWebSocketSession implements WebSocketSession {
     }
 
     @Override
-    public void sendPing() {
+    public CompletableFuture<Void> sendPing() {
         calls.add("sendPing");
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override
-    public void close() {
+    public CompletableFuture<Void> close() {
         calls.add("close");
+        return CompletableFuture.completedFuture(null);
     }
 
     @Override

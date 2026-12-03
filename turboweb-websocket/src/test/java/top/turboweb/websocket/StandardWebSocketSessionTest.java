@@ -3,13 +3,15 @@ package top.turboweb.websocket;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
-import io.netty.channel.ChannelFuture;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.PingWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
+
+import java.util.concurrent.CompletableFuture;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +48,7 @@ class StandardWebSocketSessionTest {
 
     @Test
     void sendTextWritesTextFrame() {
-        ChannelFuture future = session.sendText("hello");
+        CompletableFuture<Void> future = session.sendText("hello");
 
         assertNotNull(future);
         TextWebSocketFrame frame = channel.readOutbound();
@@ -59,7 +61,7 @@ class StandardWebSocketSessionTest {
     void sendBinaryFromBytesWritesBinaryFrame() {
         byte[] payload = {1, 2, 3, 4};
 
-        ChannelFuture future = session.sendBinary(payload);
+        CompletableFuture<Void> future = session.sendBinary(payload);
 
         assertNotNull(future);
         BinaryWebSocketFrame frame = channel.readOutbound();
@@ -72,7 +74,7 @@ class StandardWebSocketSessionTest {
     void sendBinaryFromByteBufKeepsSameBuffer() {
         ByteBuf buffer = Unpooled.copiedBuffer(new byte[]{5, 6});
 
-        ChannelFuture future = session.sendBinary(buffer);
+        CompletableFuture<Void> future = session.sendBinary(buffer);
 
         assertNotNull(future);
         BinaryWebSocketFrame frame = channel.readOutbound();
@@ -86,7 +88,7 @@ class StandardWebSocketSessionTest {
     void sendWritesGivenFrameVerbatim() {
         TextWebSocketFrame custom = new TextWebSocketFrame("direct");
 
-        ChannelFuture future = session.send(custom);
+        CompletableFuture<Void> future = session.send(custom);
 
         assertNotNull(future);
         assertSame(custom, channel.readOutbound());
