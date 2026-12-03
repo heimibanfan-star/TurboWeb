@@ -9,7 +9,7 @@
 | 装配期 | `ParameterParser#parse(Parameter)` | 每个形参调用一次，发生在路由表生产时 | 判断认不认领这个形参；认领就返回绑定器，不认领返回 `null` |
 | 请求期 | `Binder#bindParameter(...)` | 每次请求、调用控制器之前 | 从上下文取数、转换类型，返回实参 |
 
-装配发生在 `RestRouteRegister#newRouteHandlerManager`，也就是 `HttpServerRuntime.Builder#build()` 的时候。解析器按表中的顺序逐个尝试，第一个返回非 `null` 的生效；全部返回 `null` 时，该形参绑成 `null`，原始类型形参会因为拆箱失败按 500 处理。
+装配发生在 `RestRouteRegister#newRouteHandlerManager`，也就是 `HttpApplication.Builder#build()` 的时候。解析器按表中的顺序逐个尝试，第一个返回非 `null` 的生效；全部返回 `null` 时，该形参绑成 `null`，原始类型形参会因为拆箱失败按 500 处理。
 
 内置解析器与尝试顺序：
 
@@ -143,7 +143,7 @@ RestRouteRegister routeRegister = new RestRouteRegister()
         .registerParameterParserLast(new EnumParameterParser())
         .registerRoute(new RouteInstance(new OrderController()));
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .build();
 ```
@@ -172,7 +172,7 @@ curl "http://localhost:8080/order/list?status=PAID"
 
 - 同一个 class 不能注册两次，重复注册抛 `IllegalStateException`；
 - 目标解析器不在表里时抛 `IllegalArgumentException`；
-- 路由登记表一经生产就冻结，之后再调用上述方法抛 `IllegalStateException`。换句话说，所有调整都要在 `HttpServerRuntime.Builder#build()` 之前完成；
+- 路由登记表一经生产就冻结，之后再调用上述方法抛 `IllegalStateException`。换句话说，所有调整都要在 `HttpApplication.Builder#build()` 之前完成；
 - 解析器的剔除、定位都按 class 比较，不同实例只要类不同就互不干扰。
 
 ## 3. 复杂定制：内容解析器与参数解析器配合
@@ -318,14 +318,14 @@ public String importOrders(@CsvBody CsvContent csv) {
 
 **_注册_**
 
-内容解析器和参数解析器一样在构建前注册，前者登记到运行时，后者登记到路由登记表：
+内容解析器和参数解析器一样在构建前注册，前者登记到应用，后者登记到路由登记表：
 
 ```java
 RestRouteRegister routeRegister = new RestRouteRegister()
         .registerParameterParserLast(new CsvBodyParameterParser())
         .registerRoute(new RouteInstance(new OrderController()));
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .contentParsers(new CsvContentParser())
         .routeRegister(routeRegister)
         .build();
@@ -432,6 +432,6 @@ curl -X POST http://localhost:8080/checkout \
 - 新标量类型不要试图改 `ParameterHandleHelper`，它是静态表，没有注册入口，在自定义绑定器里转换即可。
 - 内容解析器必须在 `parse` 内读完请求体，不能缓存 `FullHttpRequest`；持有资源的内容对象实现 `AutoCloseable`。
 - 参数解析器在应用构建前注册。构建完成后再改登记表会抛 `IllegalStateException`。
-- 内容解析器同样在构建前经 `HttpServerRuntime.Builder#contentParsers` 注册；类型冲突在构建时抛出，不会静默替换。
+- 内容解析器同样在构建前经 `HttpApplication.Builder#contentParsers` 注册；类型冲突在构建时抛出，不会静默替换。
 
 [首页](../README.md) | [请求体系](./request.md) | [路由体系](./router.md)

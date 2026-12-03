@@ -4,7 +4,7 @@
 
 ## 1. 装配过程
 
-资源在 `HttpServerRuntime.Builder#build()` 中建立并注入，顺序如下：
+资源在 `HttpApplication.Builder#build()` 中建立并注入，顺序如下：
 
 1. 创建资源管理器建造者；
 2. 把中间件链销毁适配器登记为托管资源；
@@ -15,7 +15,7 @@
 7. 装配响应消息写出器，对内置与自定义写出处理器各调用一次 `init(resourceProvider)`；
 8. 装配请求编排器，编排器与写出器按资源名从管理器取用执行器。
 
-资源管理器由 `HttpServerRuntime` 持有，应用关闭时（`HttpServerRuntime#close()`）统一释放。
+资源管理器由 `HttpApplication` 持有，应用关闭时（`HttpApplication#close()`）统一释放。
 
 ## 2. 三个空间
 
@@ -28,7 +28,7 @@
 - 内置与自定义空间的名字互不影响：同名资源可以同时存在于两个空间，按对应入口查询，不会串。
 - 内置资源只能经 `getBuiltinResource` 取用，自定义资源只能经 `getResource` 取用；两个空间不互相回落。
 - 托管资源没有名字，任何查找接口都取不到，只在释放时被关闭。框架用它登记中间件链的销毁适配器。
-- 应用经 `HttpServerRuntime.Builder#resource(String, AutoCloseable)` 登记自定义资源，构建期进入自定义空间；不登记时自定义空间为空。登记方式见第 5 节。
+- 应用经 `HttpApplication.Builder#resource(String, AutoCloseable)` 登记自定义资源，构建期进入自定义空间；不登记时自定义空间为空。登记方式见第 5 节。
 
 ## 3. 查询方法
 
@@ -53,7 +53,7 @@
 | 常量 | 资源名 | 类型 | 承载的任务 | 替换方式 |
 | --- | --- | --- | --- | --- |
 | `MICRO_TASK_EXECUTOR` | `microTaskExecutor` | `VirtualThreadMicroTaskExecutor`（`MicroTaskExecutor` 接口） | 请求编排任务：中间件链、控制器、内容解析与参数绑定 | 不可整体替换，行为经 `HttpConfig` 的调度限流参数调整 |
-| `TASK_OFFLOAD_THREAD_POOL` | `taskOffloadThreadPool` | `MicroTaskExecutor` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `HttpServerRuntime.builder().taskOffloadExecutor(...)` 整体替换；未传入时为 `BoundedMicroTaskExecutor.of("task-offload-micro-task")` |
+| `TASK_OFFLOAD_THREAD_POOL` | `taskOffloadThreadPool` | `MicroTaskExecutor` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `HttpApplication.builder().taskOffloadExecutor(...)` 整体替换；未传入时为 `BoundedMicroTaskExecutor.of("task-offload-micro-task")` |
 
 按接口类型取用即可，不必依赖具体实现类：
 
@@ -66,10 +66,10 @@ MicroTaskExecutor offload = resourceProvider.getBuiltinResource(
 
 ## 5. 登记自定义资源
 
-应用侧经 `HttpServerRuntime.Builder#resource(String, AutoCloseable)` 登记自定义资源：
+应用侧经 `HttpApplication.Builder#resource(String, AutoCloseable)` 登记自定义资源：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .resource("dataSource", dataSource)
         .build();
@@ -131,9 +131,9 @@ public class OffloadMiddleware extends Middleware {
 ## 7. 生命周期与边界
 
 - 提供者是只读视图，不含释放操作。需要资源的组件只能查询，无法在服务期内提前关闭资源。
-- 释放只由资源管理器执行：`HttpServerRuntime#close()` 调用统一的 `free()`，按登记顺序逐个关闭，单个资源关闭失败只记录日志，不中断其余资源；重复关闭是幂等操作。
+- 释放只由资源管理器执行：`HttpApplication#close()` 调用统一的 `free()`，按登记顺序逐个关闭，单个资源关闭失败只记录日志，不中断其余资源；重复关闭是幂等操作。
 - 释放顺序：链式登记的资源按登记先后释放，内置资源按传入顺序在后。框架先登记中间件链销毁适配器、再登记应用的自定义资源，因此中间件的 `destroy` 先于自定义资源关闭，二者又都先于两个执行器关闭；内置资源中请求微任务执行器先于任务卸载执行器关闭。
 - 释放后的资源仍留在查询表中，但没有使用价值，业务侧不要保存跨应用生命周期的引用。
-- 运行期不要经 `HttpServerRuntime#getResourceManager()` 取到管理器后自行调用释放方法：提前释放会关闭执行器，后续请求无法受理。
+- 运行期不要经 `HttpApplication#getResourceManager()` 取到管理器后自行调用释放方法：提前释放会关闭执行器，后续请求无法受理。
 
 [首页](../README.md) | [中间件的使用](./middleware.md) | [背压与事件卸载](./backpressure-offload.md)

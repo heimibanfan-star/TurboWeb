@@ -363,7 +363,7 @@ public class ValidationExceptionHandler {
 ```
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .exceptionHandlers(new ValidationExceptionHandler())
         .routeRegister(routeRegister)
         .build();

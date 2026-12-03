@@ -4,7 +4,7 @@
 
 ## 变更说明
 
-- 注册入口为 `HttpServerRuntime.builder().middleware(...)`，参数是可变参数。
+- 注册入口为 `HttpApplication.builder().middleware(...)`，参数是可变参数。
 - 路由管理器不再作为普通中间件手工注册。设置 `routeRegister` 之后，框架在构建期把路由调用中间件（`RouteInvokeMiddleware`）追加到链尾；不设置时不追加，链在执行完业务中间件后结束。
 - 同一个中间件类只能注册一次，重复注册由构建期检查，`build()` 抛 `IllegalStateException`。
 - 请求对象的读取入口是 `ctx.message()`；响应头实体经 `headers()` 读取，路径经 `requestLine().target().path()` 读取。
@@ -30,16 +30,16 @@ public class HelloMiddleware extends Middleware {
 }
 ```
 
-在装配运行时注册，`build()` 之前完成：
+在装配应用时注册，`build()` 之前完成：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .middleware(new HelloMiddleware())
         .build();
 
 BootStrapWebServer server = new BootStrapWebServer();
-server.registerRuntimeLast(runtime);
+server.registerApplicationLast(application);
 server.start(8080);
 ```
 
@@ -165,7 +165,7 @@ import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.server.ResourceNames;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 public class OffloadMiddleware extends Middleware {
 
@@ -184,7 +184,7 @@ public class OffloadMiddleware extends Middleware {
 }
 ```
 
-应用经 `HttpServerRuntime.builder().resource(...)` 登记的自定义资源同样能在初始化期取到；不登记时初始化期只有框架登记的内置资源。资源的空间划分、查询方法与释放顺序见[资源注入](./resource.md)。
+应用经 `HttpApplication.builder().resource(...)` 登记的自定义资源同样能在初始化期取到；不登记时初始化期只有框架登记的内置资源。资源的空间划分、查询方法与释放顺序见[资源注入](./resource.md)。
 
 分支中间件的 `init` 会把同一个资源提供者原样交给分支内的每个成员。
 
@@ -277,7 +277,7 @@ branch.addMiddleware("admin", new AdminAuditMiddleware())
       .addMiddleware("admin", new AdminSqlLogMiddleware())
       .addMiddleware("user", new UserAuditMiddleware());
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .middleware(branch)
         .build();

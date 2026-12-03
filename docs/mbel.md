@@ -101,14 +101,14 @@ public static void main(String[] args) {
     };
 
     // 启动服务器
-    HttpServerRuntime runtime = HttpServerRuntime.builder()
+    HttpApplication application = HttpApplication.builder()
             .middleware(beforeBranch)
             .middleware(branchMiddleware)
             .middleware(afterBranch)
             .build();
 
     BootStrapWebServer server = new BootStrapWebServer();
-    server.registerRuntimeLast(runtime);
+    server.registerApplicationLast(application);
     server.start(8080);
 }
 ```

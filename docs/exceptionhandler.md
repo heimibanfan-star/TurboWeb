@@ -77,7 +77,7 @@ public class GlobalExceptionHandler {
 在 `build()` 之前登记：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .exceptionHandlers(new GlobalExceptionHandler())
         .build();

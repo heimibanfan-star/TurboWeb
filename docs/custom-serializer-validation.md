@@ -19,7 +19,7 @@
 - 响应正文由序列化器产出字符串，再按 `HttpConfig` 的缺省字符集编码。序列化器不接触字符集，也不应把字符集写进结果。
 - `String`、`byte[]`、`null` 与响应消息都不经序列化器；流中的 `String`、`byte[]` 元素直接编码，只有其他对象才交给序列化器。
 - 路径、查询、表单、请求头、Cookie 的简单类型转换走固定转换表，不受序列化器影响。
-- 构建期只装配一个实例：`HttpServerRuntime.Builder#build()` 把建造者的序列化器交给结果转化处理器；挂了路由登记表时也交给它生产路由处理器管理器。响应侧与参数绑定侧共用同一个对象，`jsonSerializer(...)` 与 `routeRegister(...)` 的调用顺序不影响结果。
+- 构建期只装配一个实例：`HttpApplication.Builder#build()` 把建造者的序列化器交给结果转化处理器；挂了路由登记表时也交给它生产路由处理器管理器。响应侧与参数绑定侧共用同一个对象，`jsonSerializer(...)` 与 `routeRegister(...)` 的调用顺序不影响结果。
 
 序列化过程抛出的运行时异常会离开转化或绑定环节，交由异常处理器处置，默认返回 500。需要换状态码或响应体时注册异常处理器即可。
 
@@ -91,7 +91,7 @@ JacksonJsonSerializer serializer = new JacksonJsonSerializer(mapper -> {
 注册到应用：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .jsonSerializer(serializer)
         .routeRegister(routeRegister)
         .build();
@@ -232,7 +232,7 @@ public final class CustomJsonSerializer implements JsonSerializer {
 注册方式与上一节相同：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .jsonSerializer(new CustomJsonSerializer())
         .routeRegister(routeRegister)
         .build();
@@ -242,9 +242,9 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 
 ## 5. 生效范围与注册
 
-`HttpServerRuntime.Builder#jsonSerializer(JsonSerializer)` 接收一个实例，传 `null` 在调用时抛 `NullPointerException`。
+`HttpApplication.Builder#jsonSerializer(JsonSerializer)` 接收一个实例，传 `null` 在调用时抛 `NullPointerException`。
 
-- 装配发生在 `build()`：结果转化处理器与路由处理器管理器都从建造者取这同一个实例，之后无法替换。要换序列化器，重新构建运行时。
+- 装配发生在 `build()`：结果转化处理器与路由处理器管理器都从建造者取这同一个实例，之后无法替换。要换序列化器，重新构建应用。
 - 序列化器全应用共享，实现必须线程安全。`ObjectMapper` 配置完成后可以并发使用，但不要在运行期继续改它的配置。
 - 缺省字符集由 `HttpConfig` 单独配置。序列化器只产出字符串，不负责编码。
 - `HttpResult` 的 `data` 为 `null` 时不经序列化器，直接按空响应体装配。要返回字面量 `null` 的 JSON，返回字符串 `"null"`。
@@ -384,7 +384,7 @@ RestRouteRegister routeRegister = new RestRouteRegister()
         .beanValidator(new ProjectBeanValidator())
         .registerRoute(new RouteInstance(new UserController()));
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .build();
 ```
@@ -392,7 +392,7 @@ HttpServerRuntime runtime = HttpServerRuntime.builder()
 注册规则：
 
 - 校验器属于路由登记表，作用于该登记表生产出的全部路由；
-- 必须在生产之前调用，生产由 `HttpServerRuntime.Builder#build()` 触发，之后再调用抛 `IllegalStateException`；
+- 必须在生产之前调用，生产由 `HttpApplication.Builder#build()` 触发，之后再调用抛 `IllegalStateException`；
 - 传 `null` 抛 `NullPointerException`；
 - 一个应用只装配一个路由登记表，要换校验器就重建登记表与应用；
 - 校验器随路由处理器常驻，实现必须线程安全，不要保存请求级状态。

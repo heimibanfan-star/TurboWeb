@@ -73,7 +73,7 @@ curl -i http://localhost:8080/user
 对象经 `JsonSerializer` 序列化，默认实现是 `JacksonJsonSerializer`。替换实现：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .jsonSerializer(new JacksonJsonSerializer())
         .build();
@@ -253,7 +253,7 @@ HttpConfig config = HttpConfig.builder()
         .defaultCharset(StandardCharsets.UTF_8)
         .build();
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .config(config)
         .build();

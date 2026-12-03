@@ -3,11 +3,11 @@
 TurboWeb 的可调参数分两个对象存放：
 
 - `ServerConfig`：服务器层参数，决定监听线程、连接上限、协议、请求体大小与连接空闲回收，构造 `BootStrapWebServer` 时传入；
-- `HttpConfig`：HTTP 应用层参数，决定单连接在途响应上限、会话回收、调度限流、错误页堆栈回显与缺省字符集，通过 `HttpServerRuntime.builder().config(...)` 传入。
+- `HttpConfig`：HTTP 应用层参数，决定单连接在途响应上限、会话回收、调度限流、错误页堆栈回显与缺省字符集，通过 `HttpApplication.builder().config(...)` 传入。
 
 两个配置都是不可变对象，用建造者组装，链式方法名与参数同名。取值非法时在调用链式方法的那一刻就抛 `IllegalArgumentException`，不会拖到启动时才报错。
 
-Session 管理器、JSON 序列化器、中间件、异常处理器、内容解析器、CORS、任务卸载执行器属于组件对象，不放在这两个配置里，各有 `HttpServerRuntime.Builder` 上的注册方法。
+Session 管理器、JSON 序列化器、中间件、异常处理器、内容解析器、CORS、任务卸载执行器属于组件对象，不放在这两个配置里，各有 `HttpApplication.Builder` 上的注册方法。
 
 ## 变更说明
 
@@ -17,13 +17,13 @@ Session 管理器、JSON 序列化器、中间件、异常处理器、内容解�
 - 磁盘 IO 线程池三参数（`diskOpeThreadCoreQueue`、`diskOpeThreadCacheQueue`、`diskOpeThreadMaxThreadNum`）下架：2.6 没有独立磁盘 IO 池，流式写出走任务卸载执行器，要接管时注册自定义 `MicroTaskExecutor`。
 - `ServerConfig` 新增 `idleCloseTime`：连接空闲回收阈值，见 3.4。
 - 调度限流四参数保留，语义不变；限流的承载从旧调度器换成了微任务执行器的虚拟线程实现。
-- 应用装配入口由 `HttpRequestApplication.Builder` 改为 `HttpServerRuntime.builder()`，配置通过 `config(...)` 整体传入。
+- 应用装配入口为 `HttpApplication.builder()`，配置通过 `config(...)` 整体传入。
 - `showExceptionStack` 新增：500 错误页默认只回显异常类型与消息，需要完整栈时显式开启，见 1.6。
 
 ## 1. 应用级参数：HttpConfig
 
 ```java
-import top.turboweb.http.server.HttpServerRuntime;
+import top.turboweb.http.server.HttpApplication;
 import top.turboweb.http.server.config.HttpConfig;
 
 import java.nio.charset.StandardCharsets;
@@ -40,7 +40,7 @@ HttpConfig config = HttpConfig.builder()
         .defaultCharset(StandardCharsets.UTF_8)
         .build();
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .config(config)
         .build();
@@ -141,11 +141,11 @@ HttpConfig.builder()
 
 ## 2. 跨域配置：HttpCorsConfig
 
-CORS 由 `HttpCorsConfig` 描述，通过运行时建造者的 `corsConfig(...)` 传入：
+CORS 由 `HttpCorsConfig` 描述，通过应用建造者的 `corsConfig(...)` 传入：
 
 ```java
 import top.turboweb.http.orchestrator.HttpCorsConfig;
-import top.turboweb.http.server.HttpServerRuntime;
+import top.turboweb.http.server.HttpApplication;
 
 import java.util.List;
 
@@ -158,7 +158,7 @@ HttpCorsConfig cors = HttpCorsConfig.builder()
         .maxAge(600)
         .build();
 
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .routeRegister(routeRegister)
         .config(config)
         .corsConfig(cors)
@@ -270,9 +270,9 @@ ServerConfig serverConfig = ServerConfig.builder()
 ## 4. 配置生效时机
 
 - `ServerConfig` 在服务器第一次 `start` 时消费：线程组、服务端通道、连接限流器与空闲回收都在此时按配置创建，之后再改配置对象不会影响已启动的服务器。
-- `HttpConfig` 在 `HttpServerRuntime.Builder#build()` 时消费：会话回收参数、调度限流的虚拟线程资源都在这时创建。
-- 运行时必须在 `BootStrapWebServer.start` 之前注册，启动后注册抛 `IllegalStateException`。
-- 服务器关闭时按注册顺序关闭全部运行时，会话回收线程与中间件等资源随之释放。
+- `HttpConfig` 在 `HttpApplication.Builder#build()` 时消费：会话回收参数、调度限流的虚拟线程资源都在这时创建。
+- 应用必须在 `BootStrapWebServer.start` 之前注册，启动后注册抛 `IllegalStateException`。
+- 服务器关闭时按注册顺序关闭全部应用，会话回收线程与中间件等资源随之释放。
 
 ## 5. 常用组合
 

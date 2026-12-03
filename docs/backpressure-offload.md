@@ -26,12 +26,12 @@ IO 线程只做入站搬运与最终的字节写出，中间件、控制器、�
 
 ### 1.2 两个执行器槽位
 
-应用装配（`HttpServerRuntime.Builder#build()`）登记两个执行器资源，职责与替换方式不同：
+应用装配（`HttpApplication.Builder#build()`）登记两个执行器资源，职责与替换方式不同：
 
 | 槽位 | 资源名 | 承载的任务 | 默认实现 | 替换方式 |
 | --- | --- | --- | --- | --- |
 | 请求微任务执行器 | `microTaskExecutor` | 请求编排任务：中间件链、控制器、内容解析与参数绑定 | `VirtualThreadMicroTaskExecutor`，按 `HttpConfig` 装配 | 不可整体替换，经 `HttpConfig` 的调度限流四参数调整行为 |
-| 任务卸载执行器 | `taskOffloadThreadPool` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` | `HttpServerRuntime.builder().taskOffloadExecutor(...)` 整体替换 |
+| 任务卸载执行器 | `taskOffloadThreadPool` | 流式响应写出凭据的完成任务，使续流脱离写出落定线程 | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` | `HttpApplication.builder().taskOffloadExecutor(...)` 整体替换 |
 
 ### 1.3 请求微任务执行器
 
@@ -49,7 +49,7 @@ IO 线程只做入站搬运与最终的字节写出，中间件、控制器、�
 **替换写法**：
 
 ```java
-HttpServerRuntime runtime = HttpServerRuntime.builder()
+HttpApplication application = HttpApplication.builder()
         .taskOffloadExecutor(VirtualThreadMicroTaskExecutor.ofUnlimited("offload-micro-task"))
         .routeRegister(routeRegister)
         .build();
@@ -118,7 +118,7 @@ SSE 是长生命周期响应的特例：事件在写出开始前进内部缓冲�
 | 同时执行的请求上限 | `httpSchedulerLimitCount(n)` | `10000` |
 | 排队名额 | `httpSchedulerLimitCacheThread(n)` | `2000` |
 | 排队超时 | `httpSchedulerLimitTimeout(ms)` | `500` |
-| 任务卸载执行器整体替换 | `HttpServerRuntime.builder().taskOffloadExecutor(executor)` | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` |
+| 任务卸载执行器整体替换 | `HttpApplication.builder().taskOffloadExecutor(executor)` | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` |
 | SSE 事件缓冲 | `new SseEmitter(capacity, ...)` | `32` |
 
 调度限流与在途上限各管一头：一个约束全服务同时执行的请求量，一个约束单条连接的积压深度；背压节流与在途窗口为 1 则保证每条连接的写出不超前于对端的消费能力。

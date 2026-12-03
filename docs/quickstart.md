@@ -62,7 +62,7 @@ package demo;
 import top.turboweb.http.router.RestRouteRegister;
 import top.turboweb.http.router.RouteInstance;
 import top.turboweb.http.server.BootStrapWebServer;
-import top.turboweb.http.server.HttpServerRuntime;
+import top.turboweb.http.server.HttpApplication;
 
 public class Main {
 
@@ -71,14 +71,14 @@ public class Main {
         RestRouteRegister routeRegister = new RestRouteRegister();
         routeRegister.registerRoute(new RouteInstance(new HelloController()));
 
-        // 2. 装配 HTTP 运行时
-        HttpServerRuntime runtime = HttpServerRuntime.builder()
+        // 2. 装配 HTTP 应用
+        HttpApplication application = HttpApplication.builder()
                 .routeRegister(routeRegister)
                 .build();
 
-        // 3. 注册运行时并启动
+        // 3. 注册应用并启动
         BootStrapWebServer server = new BootStrapWebServer();
-        server.registerRuntimeLast(runtime);
+        server.registerApplicationLast(application);
         server.start(8080);
     }
 }
@@ -87,8 +87,8 @@ public class Main {
 三个对象各管一件事：
 
 - `RestRouteRegister`：收集路由实例和各项扩展配置。`registerRoute(new RouteInstance(instance))` 以实例的运行时类扫描路由注解；需要实例级前缀时写成 `new RouteInstance("/v1", instance)`，需要全部路由共用的前缀时用 `new RestRouteRegister("/api")`，上例的路径会变成 `/api/hello`。
-- `HttpServerRuntime`：一个 HTTP 运行时，负责每条新连接的处理器装配。中间件、内容解析器、参数解析器、JSON 序列化器、Bean 校验器、异常处理器、Session 管理器、CORS、任务卸载执行器以及 `HttpConfig` 都在它的 `builder()` 上配置。
-- `BootStrapWebServer`：服务器本体，负责监听端口、管理连接与线程资源。运行时必须在 `start` 之前注册。
+- `HttpApplication`：一个 HTTP 应用，负责每条新连接的处理器装配。中间件、内容解析器、参数解析器、JSON 序列化器、Bean 校验器、异常处理器、Session 管理器、CORS、任务卸载执行器以及 `HttpConfig` 都在它的 `builder()` 上配置。
+- `BootStrapWebServer`：服务器本体，负责监听端口、管理连接与线程资源。应用必须在 `start` 之前注册。
 
 ## 4. 验证
 
@@ -138,7 +138,7 @@ HTTP 层参数（字符集、单连接在途响应上限、Session 回收等）�
 
 **_关闭服务器_**
 
-`BootStrapWebServer` 实现了 `AutoCloseable`。`close()` 会先关闭监听通道，再停掉 boss/worker 线程组，最后按注册顺序关闭全部运行时，释放中间件与线程池等资源。
+`BootStrapWebServer` 实现了 `AutoCloseable`。`close()` 会先关闭监听通道，再停掉 boss/worker 线程组，最后按注册顺序关闭全部应用，释放中间件与线程池等资源。
 
 ```java
 Runtime.getRuntime().addShutdownHook(new Thread(server::close));
