@@ -11,7 +11,7 @@ plugins {
 
 // 插件与统一约定（java-library/maven-publish/jacoco、发布与测试机制）由根 build.gradle.kts 的 subprojects 块授予
 dependencies {
-    // 服务器运行时契约由 turboweb-server-runtime 提供；WebSocketServerRuntime 实现 ServerRuntime，
+    // 服务器应用契约由 turboweb-server-runtime 提供；WebSocketApplication 实现 ServerApplication，
     // 装配签名面向消费方的服务器注册接口，用 api 暴露
     api(project(":turboweb-server-runtime"))
     // 微任务执行器契约由 turboweb-concurrent 提供；MicroTaskExecutor 出现在分发器构造参数

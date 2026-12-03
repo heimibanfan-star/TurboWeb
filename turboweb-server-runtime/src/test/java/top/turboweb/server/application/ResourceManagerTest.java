@@ -1,4 +1,4 @@
-package top.turboweb.server.runtime;
+package top.turboweb.server.application;
 
 import org.junit.jupiter.api.Test;
 

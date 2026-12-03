@@ -8,8 +8,8 @@ import top.turboweb.http.core.ContentType;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.testkit.Requests;
-import top.turboweb.server.runtime.ResourceManager;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceManager;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;

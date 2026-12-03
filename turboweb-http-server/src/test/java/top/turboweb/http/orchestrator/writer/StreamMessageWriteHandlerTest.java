@@ -11,7 +11,7 @@ import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.response.StreamResponseMessage;
 import top.turboweb.http.server.ResourceNames;
 import top.turboweb.http.testkit.RecordingHttpConnection;
-import top.turboweb.server.runtime.ResourceManager;
+import top.turboweb.server.application.ResourceManager;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;

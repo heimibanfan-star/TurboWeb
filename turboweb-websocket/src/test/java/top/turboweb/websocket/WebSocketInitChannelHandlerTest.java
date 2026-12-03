@@ -25,7 +25,7 @@ import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
-import top.turboweb.server.runtime.ChannelAttributeKeys;
+import top.turboweb.server.application.ChannelAttributeKeys;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;

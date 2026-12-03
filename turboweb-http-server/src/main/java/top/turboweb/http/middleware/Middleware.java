@@ -3,7 +3,7 @@ package top.turboweb.http.middleware;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 import top.turboweb.http.context.HttpContext;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 /**
  * 中间件抽象基类：链式结构（next 指针与锁定）、生命周期（init 与 destroy）与调用语义（invoke）在此统一定义。

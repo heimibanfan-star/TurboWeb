@@ -11,8 +11,8 @@ import top.turboweb.http.response.StreamResponseMessage;
 import top.turboweb.http.server.ResourceNames;
 import top.turboweb.http.testkit.RecordingHttpConnection;
 import top.turboweb.http.testkit.Stubs;
-import top.turboweb.server.runtime.ResourceManager;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceManager;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;

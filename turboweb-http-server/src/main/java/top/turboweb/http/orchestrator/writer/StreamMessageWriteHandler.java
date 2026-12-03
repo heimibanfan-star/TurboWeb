@@ -7,7 +7,7 @@ import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.http.response.StreamResponseMessage;
 import top.turboweb.http.server.ResourceNames;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.util.Optional;
 

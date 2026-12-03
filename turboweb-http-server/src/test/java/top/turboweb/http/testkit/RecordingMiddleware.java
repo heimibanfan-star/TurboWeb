@@ -2,7 +2,7 @@ package top.turboweb.http.testkit;
 
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.middleware.Middleware;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.util.List;
 

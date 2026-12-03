@@ -28,7 +28,7 @@ import top.turboweb.http.core.message.VoidRequestMessage;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.request.JsonRequestMessage;
 import top.turboweb.http.response.HttpResult;
-import top.turboweb.server.runtime.ResourceManager;
+import top.turboweb.server.application.ResourceManager;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;

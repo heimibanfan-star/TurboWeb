@@ -6,7 +6,7 @@ import io.netty.util.internal.logging.InternalLoggerFactory;
 import top.turboweb.concurrent.thread.ForkJoinMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
-import top.turboweb.server.runtime.ServerRuntime;
+import top.turboweb.server.application.ServerApplication;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,15 +29,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 调用方也可对应用实例自行try-with-resources。
  *
  * <pre>{@code
- * WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
+ * WebSocketApplication application = new WebSocketApplication.Builder()
  *         .path("/ws/.*")
  *         .handler(myWebSocketHandler)
  *         .build();
  * }</pre>
  */
-public class WebSocketServerRuntime implements ServerRuntime {
+public class WebSocketApplication implements ServerApplication {
 
-    private static final InternalLogger log = InternalLoggerFactory.getInstance(WebSocketServerRuntime.class);
+    private static final InternalLogger log = InternalLoggerFactory.getInstance(WebSocketApplication.class);
 
     /**
      * websocket初始化handler，构建期装配好的无状态单例（{@code @Sharable}），
@@ -64,7 +64,7 @@ public class WebSocketServerRuntime implements ServerRuntime {
      * @param microTaskExecutor    消息处理微任务执行器，不能为null
      * @throws NullPointerException 初始化处理器或执行器为null
      */
-    public WebSocketServerRuntime(WebSocketInitChannelHandler webSocketInitHandler, MicroTaskExecutor microTaskExecutor) {
+    public WebSocketApplication(WebSocketInitChannelHandler webSocketInitHandler, MicroTaskExecutor microTaskExecutor) {
         this.webSocketInitHandler = Objects.requireNonNull(webSocketInitHandler, "The websocket init handler must not be null");
         this.microTaskExecutor = Objects.requireNonNull(microTaskExecutor, "The micro task executor must not be null");
     }
@@ -83,7 +83,7 @@ public class WebSocketServerRuntime implements ServerRuntime {
         } catch (Exception err) {
             log.error("Failed to close websocket micro task executor", err);
         }
-        log.info("Websocket runtime closed");
+        log.info("Websocket application closed");
     }
 
     /**
@@ -93,12 +93,12 @@ public class WebSocketServerRuntime implements ServerRuntime {
     @Override
     public void configure(ChannelPipeline pipeline) {
         pipeline.addLast(webSocketInitHandler);
-        log.debug("Websocket runtime handlers assembled for connection [{}]",
+        log.debug("Websocket application handlers assembled for connection [{}]",
                 pipeline.channel().id().asShortText());
     }
 
     /**
-     * {@link WebSocketServerRuntime} 的建造者：持有应用装配所需的全部组件对象
+     * {@link WebSocketApplication} 的建造者：持有应用装配所需的全部组件对象
      * （websocket路径表达式与业务处理器），纯参数配置（消息处理线程模型）为可选项，
      * 默认使用非受限虚拟线程微任务执行器处理websocket消息，可经 {@link #useForkJoin()}
      * 改用工作窃取微任务执行器，链式方法校验非法参数立即抛出
@@ -196,8 +196,8 @@ public class WebSocketServerRuntime implements ServerRuntime {
          * 装配 {@link WebSocketInitChannelHandler} 单例后一并装配进应用实例；
          * 工作窃取执行器由应用实例直接持有，应用关闭时回收
          */
-        public WebSocketServerRuntime build() {
-            log.info("Assembling websocket runtime...");
+        public WebSocketApplication build() {
+            log.info("Assembling websocket application...");
             if (websocketPath == null || websocketPath.isBlank()) {
                 throw new IllegalArgumentException("websocketPath can not be blank");
             }
@@ -222,8 +222,8 @@ public class WebSocketServerRuntime implements ServerRuntime {
                     .microTaskExecutor(microTaskExecutor)
                     .maxMessageContentLength(maxMessageContentLength)
                     .build();
-            log.info("Websocket runtime assembled, path pattern {}", websocketPath);
-            return new WebSocketServerRuntime(webSocketInitHandler, microTaskExecutor);
+            log.info("Websocket application assembled, path pattern {}", websocketPath);
+            return new WebSocketApplication(webSocketInitHandler, microTaskExecutor);
         }
 
     }

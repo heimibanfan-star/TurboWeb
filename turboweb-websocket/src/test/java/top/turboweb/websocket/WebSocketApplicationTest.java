@@ -18,83 +18,83 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link WebSocketServerRuntime.Builder} 的校验分支与装配（spec §5 server/runtime 行）。
+ * {@link WebSocketApplication.Builder} 的校验分支与装配（spec §5 server/runtime 行）。
  *
  * <p>两种消息处理线程模型的差异是本 Builder 唯一有观测价值的装配分支：缺省为非受限虚拟线程
  * 微任务执行器，启用工作窃取后为应用私有的隔离 ForkJoin 微任务执行器并由应用关闭回收。
  * L1 用反射把分发处理器注入的执行器取出来断言其类型，工作窃取模式再取其私有任务池断言
  * {@code isShutdown()}，不断言任何线程终止。
  */
-class WebSocketServerRuntimeTest {
+class WebSocketApplicationTest {
 
     private static final WebSocketHandler HANDLER = new TestWebSocketHandler();
 
     @Test
     void pathRejectsNullOrBlank() {
-        assertThrows(IllegalArgumentException.class, () -> new WebSocketServerRuntime.Builder().path(null));
-        assertThrows(IllegalArgumentException.class, () -> new WebSocketServerRuntime.Builder().path(""));
-        assertThrows(IllegalArgumentException.class, () -> new WebSocketServerRuntime.Builder().path("   "));
+        assertThrows(IllegalArgumentException.class, () -> new WebSocketApplication.Builder().path(null));
+        assertThrows(IllegalArgumentException.class, () -> new WebSocketApplication.Builder().path(""));
+        assertThrows(IllegalArgumentException.class, () -> new WebSocketApplication.Builder().path("   "));
     }
 
     @Test
     void handlerRejectsNull() {
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new WebSocketServerRuntime.Builder().handler(null));
+                () -> new WebSocketApplication.Builder().handler(null));
         assertEquals("webSocketHandler must not be null", ex.getMessage());
     }
 
     @Test
     void useForkJoinWithThreadNumRejectsNonPositive() {
-        assertThrows(IllegalArgumentException.class, () -> new WebSocketServerRuntime.Builder().useForkJoin(0));
-        assertThrows(IllegalArgumentException.class, () -> new WebSocketServerRuntime.Builder().useForkJoin(-1));
+        assertThrows(IllegalArgumentException.class, () -> new WebSocketApplication.Builder().useForkJoin(0));
+        assertThrows(IllegalArgumentException.class, () -> new WebSocketApplication.Builder().useForkJoin(-1));
     }
 
     @Test
     void maxMessageContentLengthRejectsNonPositive() {
         assertThrows(IllegalArgumentException.class,
-                () -> new WebSocketServerRuntime.Builder().maxMessageContentLength(0));
+                () -> new WebSocketApplication.Builder().maxMessageContentLength(0));
         assertThrows(IllegalArgumentException.class,
-                () -> new WebSocketServerRuntime.Builder().maxMessageContentLength(-1));
+                () -> new WebSocketApplication.Builder().maxMessageContentLength(-1));
     }
 
     @Test
     void maxMessageContentLengthIsThreadedIntoInitHandler() throws Exception {
-        WebSocketServerRuntime defaultRuntime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication defaultApplication = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .build();
-        assertEquals(10 * 1024 * 1024, initHandlerMaxMessageContentLength(defaultRuntime),
+        assertEquals(10 * 1024 * 1024, initHandlerMaxMessageContentLength(defaultApplication),
                 "未配置时取默认10MB消息上限");
-        defaultRuntime.close();
+        defaultApplication.close();
 
-        WebSocketServerRuntime customRuntime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication customApplication = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .maxMessageContentLength(4096)
                 .build();
-        assertEquals(4096, initHandlerMaxMessageContentLength(customRuntime),
+        assertEquals(4096, initHandlerMaxMessageContentLength(customApplication),
                 "配置的消息上限必须装配进初始化处理器");
-        customRuntime.close();
+        customApplication.close();
     }
 
     @Test
     void buildWithoutPathIsRejected() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> new WebSocketServerRuntime.Builder().handler(HANDLER).build());
+                () -> new WebSocketApplication.Builder().handler(HANDLER).build());
         assertEquals("websocketPath can not be blank", ex.getMessage());
     }
 
     @Test
     void buildWithoutHandlerIsRejected() {
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new WebSocketServerRuntime.Builder().path("/ws/.*").build());
+                () -> new WebSocketApplication.Builder().path("/ws/.*").build());
         assertEquals("webSocketHandler can not be null", ex.getMessage());
     }
 
     @Test
     void constructorRejectsNullHandler() {
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new WebSocketServerRuntime(null, null));
+                () -> new WebSocketApplication(null, null));
         assertEquals("The websocket init handler must not be null", ex.getMessage());
     }
 
@@ -105,13 +105,13 @@ class WebSocketServerRuntimeTest {
                 .webSocketHandler(HANDLER)
                 .build();
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new WebSocketServerRuntime(handler, null));
+                () -> new WebSocketApplication(handler, null));
         assertEquals("The micro task executor must not be null", ex.getMessage());
     }
 
     @Test
     void defaultModelUsesUnlimitedVirtualThreadExecutor() throws Exception {
-        WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication runtime = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .build();
@@ -126,7 +126,7 @@ class WebSocketServerRuntimeTest {
 
     @Test
     void forkJoinModelOwnsAndClosesItsPool() throws Exception {
-        WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication runtime = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .useForkJoin(2)
@@ -146,7 +146,7 @@ class WebSocketServerRuntimeTest {
 
     @Test
     void forkJoinModelWithoutCountUsesDefaultParallelism() throws Exception {
-        WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication runtime = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .useForkJoin()
@@ -166,7 +166,7 @@ class WebSocketServerRuntimeTest {
 
     @Test
     void configureAppendsInitHandlerToPipeline() {
-        WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication runtime = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .build();
@@ -183,7 +183,7 @@ class WebSocketServerRuntimeTest {
 
     @Test
     void closeIsIdempotentAndShutsDownOwnedPool() throws Exception {
-        WebSocketServerRuntime runtime = new WebSocketServerRuntime.Builder()
+        WebSocketApplication runtime = new WebSocketApplication.Builder()
                 .path("/ws/.*")
                 .handler(HANDLER)
                 .useForkJoin(1)
@@ -197,11 +197,11 @@ class WebSocketServerRuntimeTest {
     }
 
     /**
-     * 反射取分发处理器注入的微任务执行器：{@code WebSocketServerRuntime} 只暴露 {@code configure}，
+     * 反射取分发处理器注入的微任务执行器：{@code WebSocketApplication} 只暴露 {@code configure}，
      * 线程模型差异只能这样观测。字段改名会让本用例以 {@code NoSuchFieldException} 变红。
      */
-    private static MicroTaskExecutor dispatcherExecutor(WebSocketServerRuntime runtime) throws Exception {
-        Field handlerField = WebSocketServerRuntime.class.getDeclaredField("webSocketInitHandler");
+    private static MicroTaskExecutor dispatcherExecutor(WebSocketApplication runtime) throws Exception {
+        Field handlerField = WebSocketApplication.class.getDeclaredField("webSocketInitHandler");
         handlerField.setAccessible(true);
         Object initHandler = handlerField.get(runtime);
 
@@ -217,8 +217,8 @@ class WebSocketServerRuntimeTest {
     /**
      * 反射取初始化处理器持有的单条消息字节上限：该装配结果只能这样观测。
      */
-    private static int initHandlerMaxMessageContentLength(WebSocketServerRuntime runtime) throws Exception {
-        Field handlerField = WebSocketServerRuntime.class.getDeclaredField("webSocketInitHandler");
+    private static int initHandlerMaxMessageContentLength(WebSocketApplication runtime) throws Exception {
+        Field handlerField = WebSocketApplication.class.getDeclaredField("webSocketInitHandler");
         handlerField.setAccessible(true);
         Object initHandler = handlerField.get(runtime);
 

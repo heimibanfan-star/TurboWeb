@@ -1,7 +1,7 @@
 package top.turboweb.http.server;
 
 /**
- * 服务器装配期登记进 {@link top.turboweb.server.runtime.ResourceManager} 的资源名常量：
+ * 服务器装配期登记进 {@link top.turboweb.server.application.ResourceManager} 的资源名常量：
  * 登记侧与使用方按名共用本类，避免散落的字符串字面量。
  */
 public final class ResourceNames {

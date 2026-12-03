@@ -9,8 +9,8 @@ import io.netty.handler.codec.http.HttpServerCodec;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.server.config.ServerConfig;
-import top.turboweb.http.server.ServerRuntimeManager;
-import top.turboweb.server.runtime.ServerRuntime;
+import top.turboweb.http.server.ServerApplicationManager;
+import top.turboweb.server.application.ServerApplication;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,11 +23,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class ServerChannelInitializerTest {
 
     /** 只留装配痕迹的运行时替身，configure 被调用即在 events 里落一条 */
-    private static final class MarkerRuntime implements ServerRuntime {
+    private static final class MarkerApplication implements ServerApplication {
         private final List<String> events;
         private final String name;
 
-        MarkerRuntime(String name, List<String> events) {
+        MarkerApplication(String name, List<String> events) {
             this.name = name;
             this.events = events;
         }
@@ -65,7 +65,7 @@ class ServerChannelInitializerTest {
     @Test
     @DisplayName("构造参数为null立即抛NPE")
     void constructorRejectsNulls() {
-        ServerRuntimeManager manager = new ServerRuntimeManager();
+        ServerApplicationManager manager = new ServerApplicationManager();
         ConnectLimiterChannelHandler limiter = new ConnectLimiterChannelHandler(10);
         ServerConfig config = plainHttp11Config();
 
@@ -78,8 +78,8 @@ class ServerChannelInitializerTest {
     @DisplayName("http/1.1装配顺序：限流最前、背压节流、codec、aggregator、应用")
     void assemblesHttp11PipelineInOrder() {
         List<String> events = new ArrayList<>();
-        ServerRuntimeManager manager = new ServerRuntimeManager();
-        manager.addLast(new MarkerRuntime("marker", events));
+        ServerApplicationManager manager = new ServerApplicationManager();
+        manager.addLast(new MarkerApplication("marker", events));
         ServerChannelInitializer initializer =
                 new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), plainHttp11Config());
 
@@ -112,8 +112,8 @@ class ServerChannelInitializerTest {
     @DisplayName("配置空闲回收阈值时，空闲处理器装配在聚合器之后应用之前")
     void assemblesIdleCloseHandlerWhenConfigured() {
         List<String> events = new ArrayList<>();
-        ServerRuntimeManager manager = new ServerRuntimeManager();
-        manager.addLast(new MarkerRuntime("marker", events));
+        ServerApplicationManager manager = new ServerApplicationManager();
+        manager.addLast(new MarkerApplication("marker", events));
         ServerConfig config = ServerConfig.builder().maxContentLength(2048).idleCloseTime(30000).build();
         ServerChannelInitializer initializer =
                 new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), config);
@@ -137,7 +137,7 @@ class ServerChannelInitializerTest {
     @Test
     @DisplayName("缺省启用空闲回收，空闲处理器默认装配")
     void idleCloseHandlerAssembledByDefault() {
-        ServerRuntimeManager manager = new ServerRuntimeManager();
+        ServerApplicationManager manager = new ServerApplicationManager();
         ServerChannelInitializer initializer =
                 new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), plainHttp11Config());
 

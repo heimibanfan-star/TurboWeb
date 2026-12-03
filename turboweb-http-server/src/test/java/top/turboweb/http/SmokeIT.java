@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.middleware.Middleware;
-import top.turboweb.http.server.HttpServerRuntime;
+import top.turboweb.http.server.HttpApplication;
 import top.turboweb.http.server.config.HttpConfig;
 import top.turboweb.http.testkit.RecordingMiddleware;
 import top.turboweb.http.testkit.Servers;
@@ -37,7 +37,7 @@ class SmokeIT {
     @BeforeAll
     void startServer() {
         Middleware hello = new RecordingMiddleware("hello", events, "hello-turbo");
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .middleware(hello)
                 .build();
         servers = Servers.start(runtime);
@@ -77,7 +77,7 @@ class SmokeIT {
     void closeReleasesMiddlewareChain() throws Exception {
         List<String> secondEvents = new CopyOnWriteArrayList<>();
         Middleware second = new RecordingMiddleware("second", secondEvents, "second-payload");
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .middleware(second)
                 .build();
 
@@ -89,7 +89,7 @@ class SmokeIT {
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertEquals("second-payload", response.body());
         }
-        // 关闭后中间件的 destroy 必须被调用（由 HttpServerRuntime#close 经资源管理器触发）
+        // 关闭后中间件的 destroy 必须被调用（由 HttpApplication#close 经资源管理器触发）
         assertTrue(secondEvents.contains("destroy:second"),
                 "应用关闭必须销毁中间件链，事件: " + secondEvents);
         // 注意：此处刻意不断言"端口拒绝连接"也不sleep等待——Netty静默期异步，见 spec §7.3-7.4
@@ -98,7 +98,7 @@ class SmokeIT {
     @Test
     @DisplayName("500 兜底页默认不回显堆栈，开启 showExceptionStack 后回显")
     void errorPageStackEchoFollowsConfig() throws Exception {
-        try (Servers local = Servers.start(new HttpServerRuntime.Builder()
+        try (Servers local = Servers.start(new HttpApplication.Builder()
                 .middleware(throwingMiddleware("boom-default"))
                 .build())) {
             HttpResponse<String> response = send(local.baseUrl() + "/boom");
@@ -108,7 +108,7 @@ class SmokeIT {
             assertFalse(response.body().contains("at top.turboweb.http."), "默认不得回显栈帧");
         }
 
-        try (Servers local = Servers.start(new HttpServerRuntime.Builder()
+        try (Servers local = Servers.start(new HttpApplication.Builder()
                 .middleware(throwingMiddleware("boom-enabled"))
                 .config(HttpConfig.builder().showExceptionStack(true).build())
                 .build())) {

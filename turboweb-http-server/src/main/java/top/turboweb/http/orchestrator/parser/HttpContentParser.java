@@ -2,7 +2,7 @@ package top.turboweb.http.orchestrator.parser;
 
 import io.netty.handler.codec.http.FullHttpRequest;
 import top.turboweb.http.core.ContentType;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.util.Set;

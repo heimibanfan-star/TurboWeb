@@ -6,7 +6,7 @@ import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
-import top.turboweb.server.runtime.ResourceManager;
+import top.turboweb.server.application.ResourceManager;
 
 import java.nio.charset.Charset;
 import java.util.LinkedHashMap;

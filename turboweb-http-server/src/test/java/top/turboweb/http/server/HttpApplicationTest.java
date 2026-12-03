@@ -30,8 +30,8 @@ import top.turboweb.http.session.SessionManager;
 import top.turboweb.http.testkit.RecordingMiddleware;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.serializer.JsonSerializer;
-import top.turboweb.server.runtime.ResourceException;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceException;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.lang.reflect.Field;
 import java.nio.charset.Charset;
@@ -47,13 +47,13 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * {@link HttpServerRuntime.Builder} 的编排器装配契约与资源管理器（spec §5 server/runtime 行）。
+ * {@link HttpApplication.Builder} 的编排器装配契约与资源管理器（spec §5 server/runtime 行）。
  *
  * <p>build() 会创建任务卸载弹性线程池并按限流参数创建虚拟线程资源，但本类每条用例都显式注入
  * 不启动 session GC 线程的 {@link NoopSessionManager}，并在断言后关闭应用；不断言任何线程终止。
  * 装配完成的编排器藏在应用持有的调度处理器里，组件身份断言经反射取证。
  */
-class HttpServerRuntimeTest {
+class HttpApplicationTest {
 
     // ---------- 构造与链式参数校验 ----------
 
@@ -61,7 +61,7 @@ class HttpServerRuntimeTest {
     void staticBuilderFactoryProducesWorkingBuilder() {
         List<String> events = new ArrayList<>();
         RecordingMiddleware mw = new RecordingMiddleware("mw", events);
-        HttpServerRuntime runtime = HttpServerRuntime.builder()
+        HttpApplication runtime = HttpApplication.builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(mw)
                 .build();
@@ -74,13 +74,13 @@ class HttpServerRuntimeTest {
     @Test
     void npeWhenResourceManagerIsNull() {
         NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new HttpServerRuntime(8, null, null));
+                () -> new HttpApplication(8, null, null));
         assertEquals("The resource manager must not be null", ex.getMessage());
     }
 
     @Test
     void nullArgumentSettersAreRejected() {
-        HttpServerRuntime.Builder builder = new HttpServerRuntime.Builder();
+        HttpApplication.Builder builder = new HttpApplication.Builder();
         assertThrows(NullPointerException.class, () -> builder.sessionManager(null));
         assertThrows(NullPointerException.class, () -> builder.jsonSerializer(null));
         assertThrows(NullPointerException.class, () -> builder.corsConfig(null));
@@ -96,7 +96,7 @@ class HttpServerRuntimeTest {
     @Test
     void duplicateMiddlewareClassIsRejected() {
         List<String> events = new ArrayList<>();
-        HttpServerRuntime.Builder builder = new HttpServerRuntime.Builder()
+        HttpApplication.Builder builder = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(new RecordingMiddleware("a", events))
                 .middleware(new RecordingMiddleware("b", events));
@@ -111,7 +111,7 @@ class HttpServerRuntimeTest {
     void noRouteRegisterLeavesChainTailAtLastMiddleware() {
         List<String> events = new ArrayList<>();
         RecordingMiddleware mw = new RecordingMiddleware("mw", events);
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(mw)
                 .build();
@@ -125,7 +125,7 @@ class HttpServerRuntimeTest {
         List<String> events = new ArrayList<>();
         RecordingMiddleware mw = new RecordingMiddleware("mw", events);
         TestRouteHandlerManager router = new TestRouteHandlerManager(events);
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(mw)
                 .routeRegister(new TestRouteRegister(router))
@@ -144,11 +144,11 @@ class HttpServerRuntimeTest {
     // ---------- 登记表在生产时刻收到应用的序列化器 ----------
 
     @Test
-    void routeRegisterIsProducedWithRuntimeSerializer() {
+    void routeRegisterIsProducedWithApplicationSerializer() {
         List<String> events = new ArrayList<>();
         JsonSerializer serializer = new JacksonJsonSerializer();
         TestRouteRegister register = new TestRouteRegister(new TestRouteHandlerManager(events));
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .jsonSerializer(serializer)
                 .routeRegister(register)
@@ -162,7 +162,7 @@ class HttpServerRuntimeTest {
     void routeRegisterReceivesDefaultSerializerWhenNotPassed() throws Exception {
         List<String> events = new ArrayList<>();
         TestRouteRegister register = new TestRouteRegister(new TestRouteHandlerManager(events));
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .routeRegister(register)
                 .build();
@@ -182,7 +182,7 @@ class HttpServerRuntimeTest {
         List<String> events = new ArrayList<>();
         RecordingMiddleware mw = new RecordingMiddleware("mw", events);
         PoolProbeMiddleware probe = new PoolProbeMiddleware(events);
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(mw, probe)
                 .build();
@@ -201,7 +201,7 @@ class HttpServerRuntimeTest {
 
     @Test
     void taskOffloadPoolRegisteredAsBoundedMicroTaskExecutor() throws Exception {
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .build();
 
@@ -215,7 +215,7 @@ class HttpServerRuntimeTest {
 
     @Test
     void diskIoThreadPoolIsNoLongerRegistered() {
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .build();
 
@@ -230,7 +230,7 @@ class HttpServerRuntimeTest {
     @Test
     void userOffloadExecutorIsRegisteredUnderResourceName() {
         DirectOffloadExecutor executor = new DirectOffloadExecutor();
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .taskOffloadExecutor(executor)
                 .build();
@@ -244,7 +244,7 @@ class HttpServerRuntimeTest {
     @Test
     void runtimeCloseReleasesUserOffloadExecutor() {
         DirectOffloadExecutor executor = new DirectOffloadExecutor();
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .taskOffloadExecutor(executor)
                 .build();
@@ -261,7 +261,7 @@ class HttpServerRuntimeTest {
         List<String> events = new ArrayList<>();
         ProbeResource resource = new ProbeResource(events);
         ResourceProbeMiddleware mw = new ResourceProbeMiddleware(events);
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .resource("probe", resource)
                 .middleware(mw)
@@ -283,25 +283,25 @@ class HttpServerRuntimeTest {
 
     @Test
     void customResourceRegistrationIsValidatedAtBuild() {
-        HttpServerRuntime.Builder blankName = new HttpServerRuntime.Builder()
+        HttpApplication.Builder blankName = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .resource(" ", new ProbeResource(new ArrayList<>()));
         assertThrows(IllegalArgumentException.class, blankName::build, "名字为空的资源在构建时被拒绝");
 
-        HttpServerRuntime.Builder duplicateName = new HttpServerRuntime.Builder()
+        HttpApplication.Builder duplicateName = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .resource("same", new ProbeResource(new ArrayList<>()))
                 .resource("same", new ProbeResource(new ArrayList<>()));
         assertThrows(IllegalArgumentException.class, duplicateName::build, "名字重复在构建时被拒绝");
 
         ProbeResource duplicated = new ProbeResource(new ArrayList<>());
-        HttpServerRuntime.Builder duplicateInstance = new HttpServerRuntime.Builder()
+        HttpApplication.Builder duplicateInstance = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .resource("first", duplicated)
                 .resource("second", duplicated);
         assertThrows(IllegalArgumentException.class, duplicateInstance::build, "同一实例重复登记在构建时被拒绝");
 
-        HttpServerRuntime.Builder nullResource = new HttpServerRuntime.Builder()
+        HttpApplication.Builder nullResource = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .resource("null-resource", null);
         assertThrows(NullPointerException.class, nullResource::build, "资源为null在构建时被拒绝");
@@ -310,7 +310,7 @@ class HttpServerRuntimeTest {
     @Test
     void customResourceDuplicateOfBuiltinIsRejectedAtBuild() {
         DirectOffloadExecutor executor = new DirectOffloadExecutor();
-        HttpServerRuntime.Builder builder = new HttpServerRuntime.Builder()
+        HttpApplication.Builder builder = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .taskOffloadExecutor(executor)
                 .resource("executor", executor);
@@ -338,7 +338,7 @@ class HttpServerRuntimeTest {
     void buildLocksEveryMiddlewareSoLaterSetNextIsIgnored() {
         List<String> events = new ArrayList<>();
         RecordingMiddleware mw = new RecordingMiddleware("mw", events);
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(mw)
                 .build();
@@ -369,7 +369,7 @@ class HttpServerRuntimeTest {
                 return "held";
             }
         };
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(holdingChain)
                 .config(HttpConfig.builder().maxInFlightResponses(2).build())
@@ -401,7 +401,7 @@ class HttpServerRuntimeTest {
         JsonSerializer serializer = new JacksonJsonSerializer();
         HttpCorsConfig corsConfig = HttpCorsConfig.builder().build();
         MarkerExceptionHandler customHandler = new MarkerExceptionHandler();
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .exceptionHandlers(customHandler)
                 .sessionManager(new NoopSessionManager())
                 .routeRegister(new TestRouteRegister(router))
@@ -436,7 +436,7 @@ class HttpServerRuntimeTest {
     @Test
     void customContentParsersAreRegisteredIntoManager() throws Exception {
         MarkerContentParser parser = new MarkerContentParser();
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .contentParsers(parser)
                 .build();
@@ -451,7 +451,7 @@ class HttpServerRuntimeTest {
 
     @Test
     void unpassedComponentsFallBackToDefaults() throws Exception {
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .build();
         RequestOrchestrator orchestrator = orchestratorOf(runtime);
@@ -474,7 +474,7 @@ class HttpServerRuntimeTest {
 
     @Test
     void defaultCharsetIsCarriedFromConfig() throws Exception {
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .config(HttpConfig.builder().defaultCharset(java.nio.charset.Charset.forName("GBK")).build())
                 .build();
@@ -491,7 +491,7 @@ class HttpServerRuntimeTest {
 
     @Test
     void virtualThreadResourceIsCreatedFromConfig() throws Exception {
-        HttpServerRuntime limited = new HttpServerRuntime.Builder()
+        HttpApplication limited = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .config(HttpConfig.builder()
                         .enableHttpSchedulerLimit(true)
@@ -511,11 +511,11 @@ class HttpServerRuntimeTest {
     void secondBuildOnSameBuilderIsRejected() {
         List<String> events = new ArrayList<>();
         RecordingMiddleware mw = new RecordingMiddleware("mw", events);
-        HttpServerRuntime.Builder builder = new HttpServerRuntime.Builder()
+        HttpApplication.Builder builder = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(mw);
 
-        HttpServerRuntime first = builder.build();
+        HttpApplication first = builder.build();
 
         IllegalStateException ex = assertThrows(IllegalStateException.class, builder::build,
                 "F5 修复回归：Builder 以原子布尔一次性门拒绝重复 build");
@@ -537,7 +537,7 @@ class HttpServerRuntimeTest {
         owner.addMiddleware("b", branchMw);
         RecordingMiddleware mainMw = new RecordingMiddleware("main", events);
 
-        HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+        HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
                 .middleware(owner, mainMw)
                 .build();
@@ -630,8 +630,8 @@ class HttpServerRuntimeTest {
      * L1 只能反射读取。字段一旦改名，相关用例会以
      * {@code NoSuchFieldException} 变红，届时同步更新即可。
      */
-    private static RequestOrchestrator orchestratorOf(HttpServerRuntime runtime) throws Exception {
-        Field handlerField = HttpServerRuntime.class.getDeclaredField("httpRequestSchedulerHandler");
+    private static RequestOrchestrator orchestratorOf(HttpApplication runtime) throws Exception {
+        Field handlerField = HttpApplication.class.getDeclaredField("httpRequestSchedulerHandler");
         handlerField.setAccessible(true);
         Object handler = handlerField.get(runtime);
         Field orchestratorField = OrchestrationChannelHandler.class.getDeclaredField("requestOrchestrator");

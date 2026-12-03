@@ -1,4 +1,4 @@
-package top.turboweb.server.runtime;
+package top.turboweb.server.application;
 
 /**
  * 资源提供者：装配期登记资源的只读查询视图，按空间暴露内置与自定义资源的查找能力。

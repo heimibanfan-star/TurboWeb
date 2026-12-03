@@ -6,7 +6,7 @@ import top.turboweb.http.core.ContentType;
 import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.orchestrator.ExceptionMessageHelper;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;

@@ -3,7 +3,7 @@ package top.turboweb.http.server.channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.handler.timeout.IdleStateHandler;
-import top.turboweb.server.runtime.ChannelAttributeKeys;
+import top.turboweb.server.application.ChannelAttributeKeys;
 
 import java.util.concurrent.TimeUnit;
 

@@ -27,9 +27,9 @@ import top.turboweb.http.session.SessionManager;
 import top.turboweb.http.session.SessionManagerHolder;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.serializer.JsonSerializer;
-import top.turboweb.server.runtime.ResourceManager;
-import top.turboweb.server.runtime.ResourceProvider;
-import top.turboweb.server.runtime.ServerRuntime;
+import top.turboweb.server.application.ResourceManager;
+import top.turboweb.server.application.ResourceProvider;
+import top.turboweb.server.application.ServerApplication;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,7 +55,7 @@ import java.util.stream.Stream;
  * 按登记顺序统一释放。服务器关闭时会统一触发，调用方也可对应用实例自行try-with-resources。
  *
  * <pre>{@code
- * HttpServerRuntime runtime = new HttpServerRuntime.Builder()
+ * HttpApplication application = new HttpApplication.Builder()
  *         .routeRegister(routeRegister)
  *         .config(HttpConfig.builder()
  *                 .maxInFlightResponses(16)
@@ -64,9 +64,9 @@ import java.util.stream.Stream;
  *         .build();
  * }</pre>
  */
-public class HttpServerRuntime implements ServerRuntime {
+public class HttpApplication implements ServerApplication {
 
-    private static final InternalLogger log = InternalLoggerFactory.getInstance(HttpServerRuntime.class);
+    private static final InternalLogger log = InternalLoggerFactory.getInstance(HttpApplication.class);
 
     /**
      * 请求任务虚拟线程的命名前缀，创建虚拟线程资源时透传给线程工厂
@@ -92,7 +92,7 @@ public class HttpServerRuntime implements ServerRuntime {
      */
     private final ResourceManager resourceManager;
 
-    public HttpServerRuntime(int maxInFlightResponses,
+    public HttpApplication(int maxInFlightResponses,
                                   OrchestrationChannelHandler httpRequestSchedulerHandler,
                                   ResourceManager resourceManager) {
         this.maxInFlightResponses = maxInFlightResponses;
@@ -116,7 +116,7 @@ public class HttpServerRuntime implements ServerRuntime {
     public void configure(ChannelPipeline pipeline) {
         pipeline.addLast(new SequencerChannelHandler(maxInFlightResponses));
         pipeline.addLast(httpRequestSchedulerHandler);
-        log.debug("Http runtime handlers assembled for connection [{}], max in-flight responses: {}",
+        log.debug("Http application handlers assembled for connection [{}], max in-flight responses: {}",
                 pipeline.channel().id().asShortText(), this.maxInFlightResponses);
     }
 
@@ -166,7 +166,7 @@ public class HttpServerRuntime implements ServerRuntime {
     }
 
     /**
-     * {@link HttpServerRuntime} 的建造者：持有应用装配所需的全部组件对象
+     * {@link HttpApplication} 的建造者：持有应用装配所需的全部组件对象
      * （业务中间件、路由登记表、异常处理器集合、session管理器、json序列化器、
      * cors配置、自定义结果转化器集合、自定义响应写出器集合、自定义内容解析器集合、任务卸载执行器），纯参数配置（串行化开关、session回收参数、
      * 虚拟线程限流参数）全部由 {@link HttpConfig} 承载；组件均带默认值，按需覆盖即可，
@@ -388,11 +388,11 @@ public class HttpServerRuntime implements ServerRuntime {
          *
          * @throws IllegalStateException 同一 Builder 重复调用 build()，或同一中间件类重复注册
          */
-        public HttpServerRuntime build() {
+        public HttpApplication build() {
             if (!built.compareAndSet(false, true)) {
                 throw new IllegalStateException("build() can only be called once on the same Builder");
             }
-            log.info("Assembling http request runtime...");
+            log.info("Assembling http request application...");
             // 应用持有的资源管理器：装配期创建的可关闭资源与托管适配器、应用登记的自定义资源
             // 按构建时的登记顺序释放；内置资源在构建时一次性传入，排在链式登记的资源之后，
             // 使用方按ResourceNames的资源名从内置空间获取
@@ -443,8 +443,8 @@ public class HttpServerRuntime implements ServerRuntime {
             OrchestrationChannelHandler schedulerHandler = OrchestrationChannelHandler.builder()
                     .orchestrator(orchestrator)
                     .build();
-            log.info("Http request runtime assembled, max in-flight responses: {}", httpConfig.getMaxInFlightResponses());
-            return new HttpServerRuntime(
+            log.info("Http request application assembled, max in-flight responses: {}", httpConfig.getMaxInFlightResponses());
+            return new HttpApplication(
                     httpConfig.getMaxInFlightResponses(),
                     schedulerHandler,
                     resourceManager

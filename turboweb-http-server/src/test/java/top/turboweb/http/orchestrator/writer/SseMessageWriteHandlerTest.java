@@ -7,7 +7,7 @@ import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.response.SseEmitter;
 import top.turboweb.http.testkit.RecordingHttpConnection;
-import top.turboweb.server.runtime.ChannelAttributeKeys;
+import top.turboweb.server.application.ChannelAttributeKeys;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;

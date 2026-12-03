@@ -2,7 +2,7 @@ package top.turboweb.http.orchestrator.writer;
 
 import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.core.message.HttpResponseMessage;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceProvider;
 
 /**
  * 响应写出处理器契约：将一条响应消息异步写出到一条连接上，

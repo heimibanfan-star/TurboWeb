@@ -4,7 +4,7 @@ import io.netty.channel.ChannelPipeline;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.server.config.ServerConfig;
-import top.turboweb.server.runtime.ServerRuntime;
+import top.turboweb.server.application.ServerApplication;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -28,12 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BootStrapWebServerTest {
 
     /** 只记录关闭的运行时替身，用于观察 server.close() 是否按注册顺序触达运行时管理器。 */
-    private static final class CloseRecordingRuntime implements ServerRuntime {
+    private static final class CloseRecordingApplication implements ServerApplication {
 
         private final String name;
         private final List<String> closed;
 
-        CloseRecordingRuntime(String name, List<String> closed) {
+        CloseRecordingApplication(String name, List<String> closed) {
             this.name = name;
             this.closed = closed;
         }
@@ -59,10 +59,10 @@ class BootStrapWebServerTest {
 
     @Test
     @DisplayName("未启动就 close：不抛异常，仍经应用管理器按注册顺序释放应用")
-    void closeWithoutStartReleasesRegisteredRuntimes() {
+    void closeWithoutStartReleasesRegisteredApplications() {
         List<String> closed = new ArrayList<>();
         BootStrapWebServer server = new BootStrapWebServer();   // 默认配置，覆盖无参构造器
-        server.registerRuntimeLast(new CloseRecordingRuntime("app", closed));
+        server.registerApplicationLast(new CloseRecordingApplication("app", closed));
 
         assertDoesNotThrow(server::close);
 
@@ -70,13 +70,13 @@ class BootStrapWebServerTest {
     }
 
     @Test
-    @DisplayName("registerRuntimeFirst/Last 的顺序在关闭时按注册序复现")
+    @DisplayName("registerApplicationFirst/Last 的顺序在关闭时按注册序复现")
     void registrationOrderIsPreservedAtClose() {
         List<String> closed = new ArrayList<>();
         BootStrapWebServer server = new BootStrapWebServer(ServerConfig.builder().build());
-        server.registerRuntimeLast(new CloseRecordingRuntime("A", closed));
-        server.registerRuntimeFirst(new CloseRecordingRuntime("B", closed));
-        server.registerRuntimeLast(new CloseRecordingRuntime("C", closed));
+        server.registerApplicationLast(new CloseRecordingApplication("A", closed));
+        server.registerApplicationFirst(new CloseRecordingApplication("B", closed));
+        server.registerApplicationLast(new CloseRecordingApplication("C", closed));
 
         server.close();
 
@@ -88,7 +88,7 @@ class BootStrapWebServerTest {
     void closeIsRepeatable() {
         List<String> closed = new ArrayList<>();
         BootStrapWebServer server = new BootStrapWebServer(ServerConfig.builder().build());
-        server.registerRuntimeLast(new CloseRecordingRuntime("app", closed));
+        server.registerApplicationLast(new CloseRecordingApplication("app", closed));
 
         assertDoesNotThrow(server::close);
         assertDoesNotThrow(server::close);

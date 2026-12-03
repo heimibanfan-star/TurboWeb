@@ -28,8 +28,8 @@ import top.turboweb.http.session.SessionManager;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.testkit.Stubs;
 import top.turboweb.serializer.JacksonJsonSerializer;
-import top.turboweb.server.runtime.ResourceManager;
-import top.turboweb.server.runtime.ResourceProvider;
+import top.turboweb.server.application.ResourceManager;
+import top.turboweb.server.application.ResourceProvider;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;

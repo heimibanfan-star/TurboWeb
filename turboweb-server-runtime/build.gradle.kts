@@ -1,6 +1,6 @@
 /*
  * 插件与统一约定（java-library/maven-publish/jacoco、发布与测试机制）由根 build.gradle.kts 的 subprojects 块授予；
- * 本模块为契约包：ServerRuntime 的装配签名只暴露 netty 的 ChannelPipeline，不背 codec-http 编解码整包。
+ * 本模块为契约包：ServerApplication 的装配签名只暴露 netty 的 ChannelPipeline，不背 codec-http 编解码整包。
  */
 plugins {
     // 版本由根构建脚本的 plugins 块统一声明，此处按坐标启用
@@ -42,7 +42,7 @@ configure<info.solidsoft.gradle.pitest.PitestPluginExtension> {
     junit5PluginVersion.set("1.2.3")
     // 本仓存在顶满 30s 的定时敏感用例，默认 1.2 倍超时窗会把慢用例误判为超时，放宽
     timeoutFactor.set(4.toBigDecimal())
-    targetClasses.set(listOf("top.turboweb.server.runtime.*"))
+    targetClasses.set(listOf("top.turboweb.server.application.*"))
     // netty InternalLogger 调用点不参与变异：只差日志文案的分支是等价变异体，靠日志凑分无意义
     avoidCallsTo.set(setOf("io.netty.util.internal.logging"))
     mutationThreshold.set(95)

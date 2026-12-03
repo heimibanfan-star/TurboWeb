@@ -7,7 +7,7 @@ import top.turboweb.http.connection.SequencedHttpConnection;
 import top.turboweb.http.core.ContentType;
 import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.http.response.SseEmitter;
-import top.turboweb.server.runtime.ChannelAttributeKeys;
+import top.turboweb.server.application.ChannelAttributeKeys;
 
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
