@@ -121,6 +121,6 @@ SSE 是长生命周期响应的特例：事件在写出开始前进内部缓冲�
 | 任务卸载执行器整体替换 | `HttpApplication.builder().taskOffloadExecutor(executor)` | `BoundedMicroTaskExecutor.of("task-offload-micro-task")` |
 | SSE 事件缓冲 | `new SseEmitter(capacity, ...)` | `32` |
 
-调度限流与在途上限各管一头：一个约束全服务同时执行的请求量，一个约束单条连接的积压深度；背压节流与在途窗口为 1 则保证每条连接的写出不超前于对端的消费能力。
+调度限流与在途上限各管一头：一个约束全服务同时执行的请求量，一个约束单条连接的积压深度；出站门与在途窗口为 1 则保证每条连接的写出不超前于对端的消费能力。
 
 [首页](../README.md) | [响应体系](./response.md) | [框架参数调整](./config.md) | [WebSocket](./websocket.md)

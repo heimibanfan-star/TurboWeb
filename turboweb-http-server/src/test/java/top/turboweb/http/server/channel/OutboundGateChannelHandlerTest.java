@@ -21,12 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link WriteThrottleChannelHandler} 的背压节流行为锚：
+ * {@link OutboundGateChannelHandler} 的出站背压行为锚：
  * 通道可写时出站消息与冲刷事件即时放行，不可写期间一律暂扣挂起，
  * 可写恢复时按到达次序放行并统一冲刷；断连时暂扣消息释放、凭据以失败收场。
  * <p>通道可写状态经打桩的上下文驱动，暂扣凭据取自真实通道，断言其在暂扣期间悬置。</p>
  */
-class WriteThrottleChannelHandlerTest {
+class OutboundGateChannelHandlerTest {
 
     /** 打桩的通道上下文：记录放行的写出与冲刷，通道可写状态用例内可控 */
     private static final class RecordingContext {
@@ -98,7 +98,7 @@ class WriteThrottleChannelHandlerTest {
     @Test
     void writePassesThroughWhenWritable() throws Exception {
         RecordingContext recording = new RecordingContext();
-        WriteThrottleChannelHandler handler = new WriteThrottleChannelHandler();
+        OutboundGateChannelHandler handler = new OutboundGateChannelHandler();
         Object message = new Object();
         ChannelPromise promise = recording.newPromise();
 
@@ -110,7 +110,7 @@ class WriteThrottleChannelHandlerTest {
     @Test
     void flushPassesThroughWhenWritable() throws Exception {
         RecordingContext recording = new RecordingContext();
-        WriteThrottleChannelHandler handler = new WriteThrottleChannelHandler();
+        OutboundGateChannelHandler handler = new OutboundGateChannelHandler();
 
         handler.flush(recording.ctx);
 
@@ -122,7 +122,7 @@ class WriteThrottleChannelHandlerTest {
     @Test
     void writeIsHeldWhileUnwritableAndReleasedInOrderOnRestore() throws Exception {
         RecordingContext recording = new RecordingContext();
-        WriteThrottleChannelHandler handler = new WriteThrottleChannelHandler();
+        OutboundGateChannelHandler handler = new OutboundGateChannelHandler();
         recording.writable = false;
         ChannelPromise firstPromise = recording.newPromise();
         ChannelPromise secondPromise = recording.newPromise();
@@ -145,7 +145,7 @@ class WriteThrottleChannelHandlerTest {
     @Test
     void flushEventIsDeferredWhileUnwritableAndFlushedOnRestore() throws Exception {
         RecordingContext recording = new RecordingContext();
-        WriteThrottleChannelHandler handler = new WriteThrottleChannelHandler();
+        OutboundGateChannelHandler handler = new OutboundGateChannelHandler();
         recording.writable = false;
 
         handler.flush(recording.ctx);
@@ -161,7 +161,7 @@ class WriteThrottleChannelHandlerTest {
     @Test
     void writabilityLostFiresThroughWithoutAction() throws Exception {
         RecordingContext recording = new RecordingContext();
-        WriteThrottleChannelHandler handler = new WriteThrottleChannelHandler();
+        OutboundGateChannelHandler handler = new OutboundGateChannelHandler();
 
         recording.writable = false;
         handler.channelWritabilityChanged(recording.ctx);
@@ -176,7 +176,7 @@ class WriteThrottleChannelHandlerTest {
     @Test
     void channelInactiveReleasesHeldContentAndFailsPromises() throws Exception {
         RecordingContext recording = new RecordingContext();
-        WriteThrottleChannelHandler handler = new WriteThrottleChannelHandler();
+        OutboundGateChannelHandler handler = new OutboundGateChannelHandler();
         recording.writable = false;
         DefaultHttpContent content = new DefaultHttpContent(
                 Unpooled.copiedBuffer("held", StandardCharsets.UTF_8));

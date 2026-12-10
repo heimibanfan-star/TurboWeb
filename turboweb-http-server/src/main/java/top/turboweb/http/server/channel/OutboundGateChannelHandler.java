@@ -9,7 +9,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * 背压节流处理器：把出站消息写往对端的时机与通道水位线对齐。
+ * 出站门处理器：把出站消息写往对端的时机与通道水位线对齐，与入站门处理器对称，分别把守出站与入站方向的背压。
  * <p>
  * 通道不可写期间，经过本处理器的出站消息与冲刷事件暂扣挂起，可写恢复时按到达次序放行并统一冲刷，
  * 使健康链路上的写出不损失延迟、停滞链路上的写出积攒合批。
@@ -26,7 +26,7 @@ import java.util.Deque;
  * （出站事件的处理器调用由 Netty 保证在eventLoop线程执行）。
  * </p>
  */
-public class WriteThrottleChannelHandler extends ChannelDuplexHandler {
+public class OutboundGateChannelHandler extends ChannelDuplexHandler {
 
     /** 不可写期间暂扣的写出：原始出站消息与随行的写出凭据 */
     private final Deque<ThrottledWrite> heldWrites = new ArrayDeque<>();
