@@ -18,6 +18,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * 交付采用借用语义：分块仅在订阅者 onNext 回调同步执行期间有效，回调返回后由本载体立即释放；
  * 订阅者如需跨回调或跨线程持有，须在 onNext 内自行 retain 并负责后续释放。
  * 取消、异常终止或连接失活时，仍在队列中（尚未交付）的分块由本载体统一释放。
+ * 取消或异常终止时经终止信号通知入站门恢复读控；正常收齐由入站门自行感知，不发终止信号。
  * 已交付分块由本载体在 onNext 返回后释放，订阅者只释放自己 retain 的引用，二者不重叠。
  * 队列中已有多个就绪分块时，零拷贝合并为组合分块交付以减少回调次数，借用与 retain 契约对组合分块同样成立。
  * </p>
@@ -36,6 +37,9 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
 
     /** 分块交付后的读信号，触发入站门按水位恢复读取 */
     private final Runnable readSignal;
+
+    /** 请求体提前终止（取消或异常）时的通知信号，触发入站门恢复读控；仅在终止状态实际迁移时触发一次 */
+    private final Runnable terminationSignal;
 
     /** 队列、信汇、需求与终止状态的可重入互斥锁 */
     private final ReentrantLock lock = new ReentrantLock();
@@ -67,12 +71,14 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
     /**
      * 建立流式载体。
      *
-     * @param head       请求头，不能为空
-     * @param readSignal 分块交付后的读信号，不能为空
+     * @param head              请求头，不能为空
+     * @param readSignal        分块交付后的读信号，不能为空
+     * @param terminationSignal 请求体提前终止（取消或异常）时的通知信号，不能为空
      */
-    public GateInboundHttpData(HttpRequest head, Runnable readSignal) {
+    public GateInboundHttpData(HttpRequest head, Runnable readSignal, Runnable terminationSignal) {
         this.head = Objects.requireNonNull(head, "head must not be null");
         this.readSignal = Objects.requireNonNull(readSignal, "readSignal must not be null");
+        this.terminationSignal = Objects.requireNonNull(terminationSignal, "terminationSignal must not be null");
         this.body = Flux.create(this::subscribe, FluxSink.OverflowStrategy.BUFFER);
     }
 
@@ -130,7 +136,8 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
     }
 
     /**
-     * 异常终止请求体：释放尚未交付的分块，订阅者以异常收场。仅由 eventLoop 线程调用。
+     * 异常终止请求体：释放尚未交付的分块，订阅者以异常收场，
+     * 随后触发终止信号通知入站门恢复读控。仅由 eventLoop 线程调用。
      *
      * @param cause 终止原因
      */
@@ -145,6 +152,21 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
             if (sink != null) {
                 sink.error(cause);
             }
+            terminationSignal.run();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * 请求体流是否已终止（正常结束、取消或异常终止）。
+     *
+     * @return 已终止返回 true
+     */
+    public boolean isTerminated() {
+        lock.lock();
+        try {
+            return closed;
         } finally {
             lock.unlock();
         }
@@ -179,7 +201,8 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
     }
 
     /**
-     * 订阅者取消或流被丢弃：释放尚未交付的分块。
+     * 订阅者取消或流被丢弃：释放尚未交付的分块，
+     * 随后触发终止信号通知入站门恢复读控。
      */
     private void cancel() {
         lock.lock();
@@ -189,6 +212,7 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
             }
             closed = true;
             releaseQueued();
+            terminationSignal.run();
         } finally {
             lock.unlock();
         }

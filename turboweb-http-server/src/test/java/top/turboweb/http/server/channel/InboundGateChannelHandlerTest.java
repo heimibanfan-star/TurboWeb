@@ -8,6 +8,7 @@ import io.netty.handler.codec.http.*;
 import org.junit.jupiter.api.Test;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.BaseSubscriber;
+import top.turboweb.http.server.inbound.GateInboundHttpData;
 import top.turboweb.http.server.inbound.StreamInBoundHttpData;
 
 import java.nio.charset.StandardCharsets;
@@ -273,6 +274,200 @@ class InboundGateChannelHandlerTest {
         assertEquals(4, subscriber.chunks.get(1).length);
         assertTrue(subscriber.completed);
         datas.forEach(data -> assertEquals(0, data.refCnt()));
+        ch.finish();
+    }
+
+    @Test
+    void cancelRestoresAutoReadAndDiscardsResidualBody() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024));
+        ch.writeInbound(post("/upload"));
+        StreamInBoundHttpData carrier = ch.readInbound();
+
+        ByteBuf data = buf("pending");
+        ch.writeInbound(new DefaultHttpContent(data));
+
+        BaseSubscriber<ByteBuf> subscriber = new BaseSubscriber<>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                request(0);
+            }
+        };
+        carrier.receiveBody().subscribe(subscriber);
+        subscriber.cancel();
+
+        // 取消即恢复自动读，连接保活
+        assertEquals(0, data.refCnt());
+        assertTrue(ch.config().isAutoRead());
+
+        // 残余分块逐个丢弃，不再向下游派发
+        ByteBuf residual = buf("residual");
+        ch.writeInbound(new DefaultHttpContent(residual));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        assertEquals(0, residual.refCnt());
+        assertNull(ch.readInbound());
+
+        // 下一请求正常门控与交付
+        ch.writeInbound(post("/next"));
+        StreamInBoundHttpData next = ch.readInbound();
+        assertNotNull(next);
+        assertFalse(ch.config().isAutoRead());
+        ByteBuf nextBody = buf("ok");
+        ch.writeInbound(new DefaultHttpContent(nextBody));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        assertTrue(ch.config().isAutoRead());
+        List<byte[]> chunks = next.receiveBody()
+                .map(b -> {
+                    byte[] arr = new byte[b.readableBytes()];
+                    b.readBytes(arr);
+                    return arr;
+                })
+                .collectList()
+                .block();
+        assertNotNull(chunks);
+        assertEquals(1, chunks.size());
+        assertArrayEquals("ok".getBytes(StandardCharsets.UTF_8), chunks.getFirst());
+        assertEquals(0, nextBody.refCnt());
+        ch.finish();
+    }
+
+    @Test
+    void abortRestoresAutoReadAndDiscardsResidualBody() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024));
+        ch.writeInbound(post("/upload"));
+        GateInboundHttpData carrier = (GateInboundHttpData) ch.readInbound();
+
+        ByteBuf data = buf("pending");
+        ch.writeInbound(new DefaultHttpContent(data));
+
+        List<Throwable> errors = new ArrayList<>();
+        BaseSubscriber<ByteBuf> subscriber = new BaseSubscriber<>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                request(0);
+            }
+
+            @Override
+            protected void hookOnError(Throwable throwable) {
+                errors.add(throwable);
+            }
+        };
+        carrier.receiveBody().subscribe(subscriber);
+        carrier.abort(new IllegalStateException("rejected"));
+
+        // 异常终止：订阅者以异常收场，队列释放，自动读恢复
+        assertEquals(1, errors.size());
+        assertEquals(0, data.refCnt());
+        assertTrue(ch.config().isAutoRead());
+
+        // 残余分块丢弃至收齐，下一请求正常承接
+        ByteBuf residual = buf("residual");
+        ch.writeInbound(new DefaultHttpContent(residual));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        assertEquals(0, residual.refCnt());
+        assertNull(ch.readInbound());
+        ch.writeInbound(post("/next"));
+        StreamInBoundHttpData next = ch.readInbound();
+        assertNotNull(next);
+        assertFalse(ch.config().isAutoRead());
+        ch.writeInbound(new DefaultHttpContent(buf("ok")));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        assertTrue(ch.config().isAutoRead());
+        ch.finish();
+    }
+
+    @Test
+    void abortAfterBodyCompletedDoesNotDisturbNextRequest() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024));
+        ch.writeInbound(post("/upload"));
+        GateInboundHttpData carrier = (GateInboundHttpData) ch.readInbound();
+
+        ByteBuf data = buf("late");
+        ch.writeInbound(new DefaultHttpContent(data));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        assertTrue(ch.config().isAutoRead());
+
+        // 收齐后订阅者尚未消费时异常终止：终止信号迟到，当前无在收载体，应为空操作
+        carrier.abort(new IllegalStateException("too late"));
+        assertEquals(0, data.refCnt());
+        assertTrue(ch.config().isAutoRead());
+
+        // 下一请求的自动读开关与请求体交付不受迟到信号影响
+        ch.writeInbound(post("/next"));
+        StreamInBoundHttpData next = ch.readInbound();
+        assertNotNull(next);
+        assertFalse(ch.config().isAutoRead());
+        ByteBuf nextBody = buf("ok");
+        ch.writeInbound(new DefaultHttpContent(nextBody));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        assertTrue(ch.config().isAutoRead());
+        List<byte[]> chunks = next.receiveBody()
+                .map(b -> {
+                    byte[] arr = new byte[b.readableBytes()];
+                    b.readBytes(arr);
+                    return arr;
+                })
+                .collectList()
+                .block();
+        assertNotNull(chunks);
+        assertEquals(1, chunks.size());
+        assertArrayEquals("ok".getBytes(StandardCharsets.UTF_8), chunks.getFirst());
+        ch.finish();
+    }
+
+    @Test
+    void newHeadClearsDiscardingState() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024));
+        ch.writeInbound(post("/upload"));
+        StreamInBoundHttpData carrier = ch.readInbound();
+
+        BaseSubscriber<ByteBuf> subscriber = new BaseSubscriber<>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                request(0);
+            }
+        };
+        carrier.receiveBody().subscribe(subscriber);
+        subscriber.cancel();
+        assertTrue(ch.config().isAutoRead());
+
+        // 残余尚未收齐时下一请求头先到达：丢弃状态随新请求头复位
+        ch.writeInbound(post("/next"));
+        StreamInBoundHttpData next = ch.readInbound();
+        assertNotNull(next);
+        assertFalse(ch.config().isAutoRead());
+        ByteBuf nextBody = buf("ok");
+        ch.writeInbound(new DefaultHttpContent(nextBody));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        List<byte[]> chunks = next.receiveBody()
+                .map(b -> {
+                    byte[] arr = new byte[b.readableBytes()];
+                    b.readBytes(arr);
+                    return arr;
+                })
+                .collectList()
+                .block();
+        assertNotNull(chunks);
+        assertEquals(1, chunks.size());
+        assertArrayEquals("ok".getBytes(StandardCharsets.UTF_8), chunks.getFirst());
+        assertEquals(0, nextBody.refCnt());
+
+        // 再下一请求的请求体不被丢弃状态误吞
+        ch.writeInbound(post("/third"));
+        StreamInBoundHttpData third = ch.readInbound();
+        assertNotNull(third);
+        ch.writeInbound(new DefaultHttpContent(buf("again")));
+        ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        List<byte[]> thirdChunks = third.receiveBody()
+                .map(b -> {
+                    byte[] arr = new byte[b.readableBytes()];
+                    b.readBytes(arr);
+                    return arr;
+                })
+                .collectList()
+                .block();
+        assertNotNull(thirdChunks);
+        assertEquals(1, thirdChunks.size());
+        assertArrayEquals("again".getBytes(StandardCharsets.UTF_8), thirdChunks.getFirst());
         ch.finish();
     }
 

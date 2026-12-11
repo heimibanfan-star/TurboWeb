@@ -23,6 +23,8 @@ import top.turboweb.http.server.inbound.StreamInBoundHttpData;
  * 读控制作用在本处理器所挂的通道上：http/1.1 管道中为连接通道，http2 子流管道中为子流通道，
  * 协议差异由管道装配位置决定，本处理器不感知协议。请求头到达时关闭自动读、改为按水位手动读取，
  * 请求体收齐时恢复自动读以承接下一请求头；握手与协议协商阶段保持自动读不受影响。
+ * 请求体被提前终止（订阅取消或异常终止）时经载体的终止信号同样恢复自动读，
+ * 残余请求体分块逐个丢弃直至收齐，连接保活承接下一请求。
  * </p>
  * <p>
  * 本处理器持有连接级读控状态与当前请求体状态，须每条连接（或每条子流）新建，不可跨通道复用。
@@ -42,6 +44,9 @@ public class InboundGateChannelHandler extends ChannelInboundHandlerAdapter {
 
     /** 是否有请求体正在流式读取（自动读已关闭） */
     private boolean streaming;
+
+    /** 请求体提前终止后是否正在丢弃残余分块，直至请求体收齐 */
+    private boolean discarding;
 
     /** 连接是否已失活 */
     private boolean closed;
@@ -70,7 +75,8 @@ public class InboundGateChannelHandler extends ChannelInboundHandlerAdapter {
                 ReferenceCountUtil.release(head);
                 return;
             }
-            current = new GateInboundHttpData(head, () -> signalRead(ctx));
+            current = new GateInboundHttpData(head, () -> signalRead(ctx), () -> signalTermination(ctx));
+            discarding = false;
             streaming = true;
             ctx.channel().config().setAutoRead(false);
             ctx.fireChannelRead(current);
@@ -79,6 +85,14 @@ public class InboundGateChannelHandler extends ChannelInboundHandlerAdapter {
         }
         if (msg instanceof HttpContent content) {
             if (current == null) {
+                if (discarding) {
+                    // 请求体已提前终止：丢弃残余分块直至收齐，连接保活
+                    if (content instanceof LastHttpContent) {
+                        discarding = false;
+                    }
+                    ReferenceCountUtil.release(content);
+                    return;
+                }
                 // 无在收请求体（升级协议或残余流入）：原样透传
                 ctx.fireChannelRead(msg);
                 return;
@@ -128,6 +142,33 @@ public class InboundGateChannelHandler extends ChannelInboundHandlerAdapter {
         } else {
             ctx.executor().execute(() -> tryRead(ctx));
         }
+    }
+
+    /**
+     * 载体终止信号：把恢复读控调度回 eventLoop 线程执行。
+     * 取消可能发生在订阅者线程，读控状态不可跨线程裸改。
+     */
+    private void signalTermination(ChannelHandlerContext ctx) {
+        if (ctx.executor().inEventLoop()) {
+            terminateBody(ctx);
+        } else {
+            ctx.executor().execute(() -> terminateBody(ctx));
+        }
+    }
+
+    /**
+     * 请求体提前终止后的读控恢复：仅在 eventLoop 线程执行。
+     * 当前载体确已终止时清空在收状态、恢复自动读，残余分块转入丢弃直至收齐，连接保活。
+     * 终止信号晚于请求体收齐或下一请求头到达时为空操作。
+     */
+    private void terminateBody(ChannelHandlerContext ctx) {
+        if (closed || current == null || !current.isTerminated()) {
+            return;
+        }
+        current = null;
+        streaming = false;
+        discarding = true;
+        ctx.channel().config().setAutoRead(true);
     }
 
     /**
