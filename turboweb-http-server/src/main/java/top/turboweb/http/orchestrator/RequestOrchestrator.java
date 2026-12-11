@@ -302,18 +302,13 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 装配请求并在会话安全作用域内执行中间件链：初始化 Cookie 集合并读取会话标识，
-     * 按内容类型解析请求体得到内容对象，再连同请求装配为请求消息（请求方式、请求头、
-     * 请求地址与请求体内容）；以装配产物初始化会话与请求上下文，调用链头，链结果经
-     * 结果转化链转化为响应消息；随后回写 Cookie，会话新建或路径变更时设置 JSESSIONID
-     * 的 Set-Cookie 头。请求对象在链执行期间保持有效，由提交入口统一释放，
+     * 在会话安全作用域内执行中间件链：上下文装配就绪后调用链头，链结果经结果转化链
+     * 转化为响应消息；随后回写 Cookie，会话新建或路径变更时设置 JSESSIONID 的
+     * Set-Cookie 头。请求对象在链执行期间保持有效，由提交入口统一释放，
      * 本方法不归还请求。
-     * <p>内容资源的关闭在方法退出时无条件执行，与装配、会话初始化、链执行同处一个
-     * 异常边界：装配成功后的任何异常都不会使内容逃过关闭。资源释放是创建方
-     * （本编排器）的职责，请求上下文不承载释放入口。</p>
-     * <p>HEAD 请求无请求体，内容侧以未声明类型的未知内容承载，不走解析器；
-     * 请求体无效（内容类型命中解析器而体解析失败）时异常在装配阶段抛出，
-     * 与链内异常同径交由异常处理器处置。</p>
+     * <p>内容资源的关闭与会话续期在方法退出时无条件执行：链执行与善后的任何异常
+     * 都不会使内容逃过关闭。装配阶段失败的资源收口由 {@link #assembleContext}
+     * 就地完成。资源释放是创建方（本编排器）的职责，请求上下文不承载释放入口。</p>
      *
      * @param request        请求对象，不能为 null；其释放归提交入口，本方法不归还
      * @param connectSession 当前连接会话
@@ -322,26 +317,11 @@ public class RequestOrchestrator {
      */
     private HttpResponseMessage<?> executeMiddleware(FullHttpRequest request, HttpConnection connectSession,
                                                      SessionManager sessionManager) {
-        Object content = null;
-        HttpSession httpSession = null;
+        HttpContext context = assembleContext(request, connectSession, sessionManager);
+        HttpSession httpSession = context.httpSession();
+        // 会话标识在链执行前快照：链内可能改写 Cookie，善后比对以装配期取值为准
+        String originSessionId = context.cookies().getCookie("JSESSIONID");
         try {
-            HttpCookies cookies;
-            String originSessionId;
-            HttpRequestMessage<?> message;
-            // 初始化Cookie
-            cookies = new DefaultHttpCookies(request.headers());
-            originSessionId = cookies.getCookie("JSESSIONID");
-            // 请求对象在编排器内转化为上下文的对外契约：请求体内容先就位，再连同请求装配为请求消息；
-            // HEAD 请求不携带请求体，内容留 null 装配为无体消息
-            content = HttpMethod.HEAD == request.method()
-                    ? null
-                    : contentParserManager.parse(request);
-            message = assembleMessage(request, content, defaultCharset);
-            // 初始化session
-            httpSession = new DefaultHttpSession(sessionManager, originSessionId);
-            // 创建HttpContext对象
-            HttpContext context = new FullHttpContext(message, httpSession, cookies,
-                    connectSession, defaultCharset);
             // 执行中间件
             Object result = middleware.invoke(context);
             // 已是响应消息的返回值直接透传写出，其余交由结果转化处理器装配
@@ -349,7 +329,7 @@ public class RequestOrchestrator {
                     ? directMessage
                     : resultToMessageHandler.convert(result, defaultCharset);
             // 处理Cookie
-            for (String setCookie : cookies.toSetCookies(defaultCharset)) {
+            for (String setCookie : context.cookies().toSetCookies(defaultCharset)) {
                 responseMessage.headers().add("Set-Cookie", setCookie);
             }
             // 处理session
@@ -361,11 +341,51 @@ public class RequestOrchestrator {
             }
             return responseMessage;
         } finally {
-            // 内容自产出起即由本方法负责关闭，装配成功后的异常位置全部落在此边界内
+            // 内容自装配成功起即由本方法负责关闭，链执行与善后的异常位置全部落在此边界内
+            closeContentQuietly(context.message().content());
+            httpSession.expireAt();
+        }
+    }
+
+    /**
+     * 装配请求上下文：初始化 Cookie 集合并读取会话标识，按内容类型解析请求体得到内容对象，
+     * 再连同请求装配为请求消息（请求方式、请求头、请求地址与请求体内容），
+     * 以装配产物初始化会话，连同连接会话与缺省编码装配为请求上下文。
+     * <p>HEAD 请求无请求体，内容侧以未声明类型的未知内容承载，不走解析器；
+     * 请求体无效（内容类型命中解析器而体解析失败）时异常在装配阶段抛出，
+     * 与链内异常同径交由异常处理器处置。</p>
+     * <p>装配中途失败时内容资源就地关闭，已初始化的会话同步续期收尾，异常原样外抛；
+     * 装配成功后内容与会话的收尾归调用方。</p>
+     *
+     * @param request        请求对象，不能为 null；其释放归提交入口，本方法不归还
+     * @param connectSession 当前连接会话
+     * @param sessionManager 会话管理器
+     * @return 装配就绪的请求上下文，不为 null
+     */
+    private HttpContext assembleContext(FullHttpRequest request, HttpConnection connectSession,
+                                        SessionManager sessionManager) {
+        // 初始化Cookie
+        HttpCookies cookies = new DefaultHttpCookies(request.headers());
+        String originSessionId = cookies.getCookie("JSESSIONID");
+        // 请求对象在编排器内转化为上下文的对外契约：请求体内容先就位，再连同请求装配为请求消息；
+        // HEAD 请求不携带请求体，内容留 null 装配为无体消息
+        Object content = HttpMethod.HEAD == request.method()
+                ? null
+                : contentParserManager.parse(request);
+        HttpSession httpSession = null;
+        try {
+            HttpRequestMessage<?> message = assembleMessage(request, content, defaultCharset);
+            // 初始化session
+            httpSession = new DefaultHttpSession(sessionManager, originSessionId);
+            // 创建HttpContext对象
+            return new FullHttpContext(message, httpSession, cookies, connectSession, defaultCharset);
+        } catch (Throwable throwable) {
+            // 装配中途失败：内容自产出起即由本方法负责关闭，已初始化的会话同步收尾
             closeContentQuietly(content);
             if (httpSession != null) {
                 httpSession.expireAt();
             }
+            throw throwable;
         }
     }
 
