@@ -5,6 +5,7 @@ import io.netty.handler.codec.http.HttpMethod;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.core.MultipartFile;
 import top.turboweb.http.core.ContentType;
+import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.testkit.Requests;
@@ -349,6 +350,58 @@ class HttpContentParserManagerTest {
         try {
             RequestParseException ex = assertThrows(RequestParseException.class, () -> manager().parse(req));
             assertEquals("The request body is not a valid json", ex.getMessage());
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void customParserFailurePropagatesWithoutFallback() {
+        // 命中自定义解析器后其解析异常原样传播，不回落 null 兜底
+        HttpContentParser failing = new HttpContentParser() {
+            @Override
+            public Set<ContentType> contentTypes() {
+                return Set.of(ContentType.create("application/xml"));
+            }
+
+            @Override
+            public Object parse(FullHttpRequest request, Charset defaultCharset) {
+                throw new RequestParseException("custom boom", StatusLine.BAD_REQUEST);
+            }
+        };
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(failing), provider());
+        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
+                "<a/>", StandardCharsets.UTF_8);
+        try {
+            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager.parse(req));
+            assertEquals("custom boom", ex.getMessage());
+            assertEquals(StatusLine.BAD_REQUEST, ex.getStatus());
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void defaultInitIsNoOpAndParserStillRoutes() {
+        // 未覆写 init 的解析器以接口默认空实现完成装配，路由与解析不受影响
+        HttpContentParser minimal = new HttpContentParser() {
+            @Override
+            public Set<ContentType> contentTypes() {
+                return Set.of(ContentType.create("application/xml"));
+            }
+
+            @Override
+            public Object parse(FullHttpRequest request, Charset defaultCharset) {
+                return new MarkerContent();
+            }
+        };
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(minimal), provider());
+        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
+                "<a/>", StandardCharsets.UTF_8);
+        try {
+            assertInstanceOf(MarkerContent.class, manager.parse(req));
         } finally {
             Requests.release(req);
         }

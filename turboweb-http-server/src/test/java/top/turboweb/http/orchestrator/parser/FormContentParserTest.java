@@ -10,11 +10,13 @@ import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.testkit.Requests;
 
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -195,5 +197,83 @@ class FormContentParserTest {
         } finally {
             Requests.release(req);
         }
+    }
+
+    @Test
+    void multipartDecoderConstructionFailurePropagates() {
+        // 段名字为空白：Netty 解码器构造期即拒绝，异常经工厂清理分支原样传播
+        String body = "--T\r\nContent-Disposition: form-data; name=\" \"\r\n\r\nv\r\n--T--\r\n";
+        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/up", "multipart/form-data; boundary=T",
+                body, StandardCharsets.UTF_8);
+        try {
+            assertThrows(HttpPostRequestDecoder.ErrorDataDecoderException.class,
+                    () -> parser.parse(req, StandardCharsets.UTF_8));
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void blankFileFieldNameIsRejectedByDecoder() {
+        // 文件段名字为空白同样在解码器构造期拒绝，不进入归档
+        String body = "--T\r\nContent-Disposition: form-data; name=\" \"; filename=\"a.txt\"\r\n"
+                + "Content-Type: text/plain\r\n\r\nhello\r\n--T--\r\n";
+        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/up", "multipart/form-data; boundary=T",
+                body, StandardCharsets.UTF_8);
+        try {
+            assertThrows(HttpPostRequestDecoder.ErrorDataDecoderException.class,
+                    () -> parser.parse(req, StandardCharsets.UTF_8));
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void multipartWithoutBoundaryDoesNotThrow() {
+        // 头声明 multipart 但未给 boundary：Netty 回落按普通表单解码，不报错，产出类型仍按头 MIME 判定
+        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/up", "multipart/form-data",
+                MULTIPART_BODY, StandardCharsets.UTF_8);
+        try {
+            FormRequestMessage.MultipartFormData content = assertInstanceOf(
+                    FormRequestMessage.MultipartFormData.class, parser.parse(req, StandardCharsets.UTF_8));
+            content.close();
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void multipleFilesUnderSameNameAccumulate() {
+        String body = "--T\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\n"
+                + "Content-Type: text/plain\r\n\r\nhello\r\n"
+                + "--T\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"b.txt\"\r\n"
+                + "Content-Type: text/plain\r\n\r\nworld\r\n--T--\r\n";
+        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/up", "multipart/form-data; boundary=T",
+                body, StandardCharsets.UTF_8);
+        try {
+            FormRequestMessage.MultipartFormData content = assertInstanceOf(
+                    FormRequestMessage.MultipartFormData.class, parser.parse(req, StandardCharsets.UTF_8));
+            List<MultipartFile> docs = content.formFiles().get("doc");
+            assertEquals(2, docs.size(), "同名文件段按到达顺序累积进同一列表");
+            assertEquals("a.txt", docs.get(0).filename());
+            assertEquals("b.txt", docs.get(1).filename());
+            content.close();
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void fileBytesReadableAfterRequestRelease() throws IOException {
+        // 解析期文件字节已转入解码器持有的数据对象，请求释放后仍可按读取契约取全部内容
+        FullHttpRequest req = multipart();
+        FormRequestMessage.MultipartFormData content = assertInstanceOf(
+                FormRequestMessage.MultipartFormData.class, parser.parse(req, StandardCharsets.UTF_8));
+        Requests.release(req);
+        MultipartFile doc = content.formFiles().get("doc").getFirst();
+        assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8), doc.readAll());
+        assertEquals(5, doc.length());
+        assertEquals("text/plain", doc.contentType());
+        content.close();
     }
 }
