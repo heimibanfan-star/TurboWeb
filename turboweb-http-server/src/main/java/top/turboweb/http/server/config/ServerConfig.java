@@ -64,6 +64,11 @@ public final class ServerConfig {
      */
     private final long idleCloseTime;
 
+    /**
+     * 请求体队列字节高水位：达到即停读，回落后恢复
+     */
+    private final int highWatermark;
+
 
     private ServerConfig(Builder builder) {
         this.maxConnect = builder.maxConnect;
@@ -73,6 +78,7 @@ public final class ServerConfig {
         this.enableHttp2 = builder.enableHttp2;
         this.http2Settings = builder.http2Settings;
         this.idleCloseTime = builder.idleCloseTime;
+        this.highWatermark = builder.highWatermark;
     }
 
     /**
@@ -113,6 +119,10 @@ public final class ServerConfig {
         return idleCloseTime;
     }
 
+    public int getHighWatermark() {
+        return highWatermark;
+    }
+
     /**
      * {@link ServerConfig} 的建造者，链式方法名与配置字段同名，非法参数立即抛出
      * {@link IllegalArgumentException}。各字段默认值：连接数10000、io线程数1、
@@ -138,6 +148,8 @@ public final class ServerConfig {
                 .maxHeaderListSize(8192);
 
         private long idleCloseTime = 60000;
+
+        private int highWatermark = 1024 * 1024;
 
         private Builder() {
         }
@@ -207,6 +219,17 @@ public final class ServerConfig {
                 throw new IllegalArgumentException("idleCloseTime must be >= 0");
             }
             this.idleCloseTime = idleCloseTime;
+            return this;
+        }
+
+        /**
+         * 设置请求体队列字节高水位，达到即停读，必须为正数
+         */
+        public Builder highWatermark(int highWatermark) {
+            if (highWatermark < 1) {
+                throw new IllegalArgumentException("highWatermark must be greater than 0");
+            }
+            this.highWatermark = highWatermark;
             return this;
         }
 

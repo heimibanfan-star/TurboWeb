@@ -2,6 +2,7 @@ package top.turboweb.http.server;
 
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpVersion;
@@ -26,6 +27,7 @@ import top.turboweb.http.router.RouteHandlerManager;
 import top.turboweb.http.router.RouteRegister;
 import top.turboweb.http.server.channel.OrchestrationChannelHandler;
 import top.turboweb.http.server.config.HttpConfig;
+import top.turboweb.http.server.inbound.GateInboundHttpData;
 import top.turboweb.http.session.SessionManager;
 import top.turboweb.http.testkit.RecordingMiddleware;
 import top.turboweb.serializer.JacksonJsonSerializer;
@@ -351,6 +353,17 @@ class HttpApplicationTest {
 
     // ---------- 装配管道（configure） ----------
 
+    /** 无体请求载体：请求体已收齐，定序与编排按真实管道口径承接 */
+    private static GateInboundHttpData bodylessCarrier(String uri) {
+        GateInboundHttpData carrier = new GateInboundHttpData(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri),
+                () -> {
+                }, () -> {
+                });
+        carrier.complete();
+        return carrier;
+    }
+
     @Test
     void configureAppliesInFlightLimitFromConfig() throws Exception {
         // 链内挂起钉住在途状态：前两个请求停在中间件链内不写出响应，写出游标停在 1，
@@ -377,10 +390,10 @@ class HttpApplicationTest {
         try {
             EmbeddedChannel channel = new EmbeddedChannel();
             runtime.configure(channel.pipeline());
-            channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/1"));
+            channel.writeInbound(bodylessCarrier("/1"));
             assertTrue(entered.await(2, TimeUnit.SECONDS), "首个请求已进入中间件链并在链内挂起");
-            channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/2"));
-            channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/3"));
+            channel.writeInbound(bodylessCarrier("/2"));
+            channel.writeInbound(bodylessCarrier("/3"));
 
             channel.runPendingTasks();
             assertFalse(channel.isOpen(), "在途请求数超过配置的上限即断开连接");

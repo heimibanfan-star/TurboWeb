@@ -7,6 +7,7 @@ import io.netty.channel.DefaultEventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultHttpContent;
+import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.DefaultHttpResponse;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponseStatus;
@@ -16,6 +17,7 @@ import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.connection.SequencedDataChunk;
 import top.turboweb.http.connection.SequencedRequest;
+import top.turboweb.http.server.inbound.GateInboundHttpData;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
@@ -28,6 +30,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,13 +48,20 @@ class SequencerChannelHandlerTest {
         return new EmbeddedChannel(new SequencerChannelHandler(maxInFlight));
     }
 
-    /** 派发一条入站请求，返回定序处理器为其分配的序列号，请求对象随之释放 */
+    /** 创建流式入站请求载体（测试桩：信号皆空操作） */
+    private static GateInboundHttpData carrier(String uri) {
+        return new GateInboundHttpData(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri),
+                () -> {
+                }, () -> {
+                });
+    }
+
+    /** 派发一条入站请求载体，返回定序处理器为其分配的序列号 */
     private static long dispatchRequest(EmbeddedChannel channel, String uri) {
-        channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri));
+        channel.writeInbound(carrier(uri));
         SequencedRequest sequenced = (SequencedRequest) channel.readInbound();
-        long sequence = sequenced.sequence();
-        sequenced.request().release();
-        return sequence;
+        return sequenced.sequence();
     }
 
     /** 写出一条序列化消息，返回其写出凭据 */
@@ -171,9 +181,9 @@ class SequencerChannelHandlerTest {
     @Test
     void dispatchBeyondWindowClosesChannelAndDropsRequest() {
         EmbeddedChannel channel = newChannel(2);
-        DefaultFullHttpRequest first = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/1");
-        DefaultFullHttpRequest second = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/2");
-        DefaultFullHttpRequest third = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/3");
+        GateInboundHttpData first = carrier("/1");
+        GateInboundHttpData second = carrier("/2");
+        GateInboundHttpData third = carrier("/3");
 
         channel.writeInbound(first);
         channel.writeInbound(second);
@@ -181,14 +191,14 @@ class SequencerChannelHandlerTest {
 
         channel.runPendingTasks();
         assertFalse(channel.isOpen(), "在途请求数超过阈值断开连接");
-        assertEquals(0, third.refCnt(), "超窗请求已释放不派发");
+        assertTrue(third.isTerminated(), "超窗请求载体已终止不派发");
         assertInstanceOf(SequencedRequest.class, channel.readInbound(), "窗口内的请求正常派发");
         assertInstanceOf(SequencedRequest.class, channel.readInbound());
         assertNull(channel.readInbound(), "超窗请求不向下游派发");
     }
 
     @Test
-    void inboundAfterCloseIsReleasedNotForwarded() throws Exception {
+    void inboundAfterCloseIsTerminatedNotForwarded() throws Exception {
         SequencerChannelHandler handler = new SequencerChannelHandler(8);
         List<Object> fired = new ArrayList<>();
         ChannelHandlerContext ctx = (ChannelHandlerContext) Proxy.newProxyInstance(
@@ -206,14 +216,33 @@ class SequencerChannelHandlerTest {
                     return null;
                 });
 
-        // 通道失活置位断连标记后，残余流入的请求直接释放不派发
+        // 通道失活置位断连标记后，残余流入的请求载体以异常终止不派发
         handler.channelInactive(ctx);
-        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/late");
+        GateInboundHttpData request = carrier("/late");
 
         handler.channelRead(ctx, request);
 
-        assertEquals(0, request.refCnt(), "断连后到达的请求直接释放");
+        assertTrue(request.isTerminated(), "断连后到达的请求载体直接终止");
         assertTrue(fired.isEmpty(), "断连后到达的请求不向下游派发");
+    }
+
+    @Test
+    void rejectedCarrierReleasesReferenceCountedHead() {
+        EmbeddedChannel channel = newChannel(1);
+        channel.writeInbound(carrier("/1"));
+        assertNotNull(channel.readInbound());
+
+        // 整块请求作为头消息：引用随载体转移，拒收方即最终消费方
+        DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/2");
+        GateInboundHttpData over = new GateInboundHttpData(head, () -> {
+        }, () -> {
+        });
+        channel.writeInbound(over);
+
+        channel.runPendingTasks();
+        assertTrue(over.isTerminated(), "超窗载体以异常终止");
+        assertEquals(0, head.refCnt(), "拒收时释放随载体转移的请求头引用");
+        assertFalse(channel.isOpen(), "在途请求数超过阈值断开连接");
     }
 
     // ---------- 序列分配器溢出 ----------
@@ -226,12 +255,16 @@ class SequencerChannelHandlerTest {
         allocator.setAccessible(true);
         allocator.setLong(channel.pipeline().get(SequencerChannelHandler.class), Long.MAX_VALUE);
 
-        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/overflow");
+        DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/overflow");
+        GateInboundHttpData request = new GateInboundHttpData(head, () -> {
+        }, () -> {
+        });
         channel.writeInbound(request);
 
         channel.runPendingTasks();
         assertFalse(channel.isOpen(), "序列号分配器溢出断开连接");
-        assertEquals(0, request.refCnt(), "溢出时到达的请求已释放不派发");
+        assertTrue(request.isTerminated(), "溢出时到达的请求载体已终止不派发");
+        assertEquals(0, head.refCnt(), "溢出拒收时释放随载体转移的请求头引用");
         assertNull(channel.readInbound(), "溢出时到达的请求不向下游派发");
     }
 
@@ -273,28 +306,33 @@ class SequencerChannelHandlerTest {
     @Test
     void inboundRequestIsSequencedAndForwarded() {
         EmbeddedChannel channel = newChannel(8);
-        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/a");
+        GateInboundHttpData request = carrier("/a");
 
         channel.writeInbound(request);
 
         SequencedRequest sequenced = assertInstanceOf(SequencedRequest.class, channel.readInbound(),
                 "入站请求封章携带序列号向下游派发");
         assertEquals(1, sequenced.sequence(), "首个请求序列号为1");
-        assertSame(request, sequenced.request(), "封章承载原请求对象");
+        assertSame(request, sequenced.request(), "封章承载原载体对象");
         channel.finishAndReleaseAll();
     }
 
     @Test
     void upgradeRequestPassesThroughUnsequenced() {
         EmbeddedChannel channel = newChannel(8);
-        DefaultFullHttpRequest upgrade = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/ws");
-        upgrade.headers().set("Upgrade", "websocket");
+        GateInboundHttpData upgrade = new GateInboundHttpData(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/ws") {{
+                    headers().set("Upgrade", "websocket");
+                }},
+                () -> {
+                }, () -> {
+                });
 
         channel.writeInbound(upgrade);
 
         assertSame(upgrade, channel.readInbound(), "升级协议请求不封章原样透传");
 
-        DefaultFullHttpRequest normal = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/a");
+        GateInboundHttpData normal = carrier("/a");
         channel.writeInbound(normal);
         SequencedRequest sequenced = assertInstanceOf(SequencedRequest.class, channel.readInbound());
         assertEquals(1, sequenced.sequence(), "升级协议请求不占用序列号");

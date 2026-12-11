@@ -1,7 +1,10 @@
 package top.turboweb.http.server.channel;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponse;
@@ -14,20 +17,24 @@ import top.turboweb.http.connection.SequencedDataChunk;
 import top.turboweb.http.connection.SequencedHttpConnection;
 import top.turboweb.http.connection.SequencedRequest;
 import top.turboweb.http.context.HttpContext;
+import top.turboweb.http.core.ContentType;
 import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.orchestrator.ExceptionHandlerManager;
 import top.turboweb.http.orchestrator.HttpCorsConfig;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
+import top.turboweb.http.orchestrator.parser.HttpContentParser;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.server.ResourceNames;
+import top.turboweb.http.server.inbound.GateInboundHttpData;
 import top.turboweb.http.session.BackHoleSessionManager;
 import top.turboweb.http.testkit.Stubs;
 import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.server.application.ResourceManager;
 import top.turboweb.server.application.ResourceProvider;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
@@ -36,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * {@link top.turboweb.http.server.channel.OrchestrationChannelHandler} 的调度行为锚：
  * 只接收封章后的 {@link SequencedRequest}，以封装携带的序列号建立一请求一连接，
- * 编排原始请求并在返回后归还收到的请求引用；未封章的裸请求不经编排原样透传，
+ * 聚合载体请求体为整块请求后编排；未封章的裸请求不经编排原样透传，
  * 由下游处理器决定。
  * <p>编排器为九组件齐备的真实实例，微任务执行器同步直跑使编排可断言。
  */
@@ -65,6 +72,11 @@ class OrchestrationChannelHandlerTest {
 
     /** 装配九组件齐备的真实编排器：同步微任务执行器、捕获上下文的中间件 */
     private static RequestOrchestrator orchestrator(List<HttpContext> contexts) {
+        return orchestrator(contexts, List.of());
+    }
+
+    /** 装配九组件齐备的真实编排器：自定义解析器按入参登记，供观察聚合后的请求体 */
+    private static RequestOrchestrator orchestrator(List<HttpContext> contexts, List<HttpContentParser> parsers) {
         return RequestOrchestrator.builder()
                 .middleware(new ContextCapturingMiddleware(contexts))
                 .resourceManager(testResourceManager(Stubs.directExecutor()))
@@ -74,7 +86,7 @@ class OrchestrationChannelHandlerTest {
                 .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
                 .sessionManagerHolder(() -> new BackHoleSessionManager())
                 .defaultCharset(StandardCharsets.UTF_8)
-                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), emptyResourceProvider()))
+                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, parsers, emptyResourceProvider()))
                 .build();
     }
 
@@ -94,8 +106,19 @@ class OrchestrationChannelHandlerTest {
         return new ResourceManager.Builder().build(builtins);
     }
 
-    private static FullHttpRequest getRequest(String uri) {
-        return new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, uri);
+    /** 无体请求载体：请求体已收齐（等价于门处理器收到终止块），订阅即正常结束 */
+    private static GateInboundHttpData getRequest(String uri) {
+        return getRequest(HttpMethod.GET, uri);
+    }
+
+    private static GateInboundHttpData getRequest(HttpMethod method, String uri) {
+        GateInboundHttpData carrier = new GateInboundHttpData(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, uri),
+                () -> {
+                }, () -> {
+                });
+        carrier.complete();
+        return carrier;
     }
 
     /**
@@ -128,8 +151,7 @@ class OrchestrationChannelHandlerTest {
         List<HttpContext> contexts = new ArrayList<>();
         EmbeddedChannel channel = new EmbeddedChannel(
                 top.turboweb.http.server.channel.OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
-        FullHttpRequest request = getRequest("/a");
-        assertEquals(1, request.refCnt());
+        GateInboundHttpData request = getRequest("/a");
 
         channel.writeInbound(new SequencedRequest(5, request));
 
@@ -138,7 +160,6 @@ class OrchestrationChannelHandlerTest {
                 contexts.get(0).httpConnection());
         assertEquals(5, connection.sequence(), "连接携带封装分配的序列号");
         assertSame(channel, connection.getChannel());
-        assertEquals(0, request.refCnt(), "调度器返回后归还收到的请求引用");
         drainOutbound(channel);
     }
 
@@ -147,8 +168,8 @@ class OrchestrationChannelHandlerTest {
         List<HttpContext> contexts = new ArrayList<>();
         EmbeddedChannel channel = new EmbeddedChannel(
                 top.turboweb.http.server.channel.OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
-        FullHttpRequest first = getRequest("/1");
-        FullHttpRequest second = getRequest("/2");
+        GateInboundHttpData first = getRequest("/1");
+        GateInboundHttpData second = getRequest("/2");
 
         channel.writeInbound(new SequencedRequest(1, first));
         channel.writeInbound(new SequencedRequest(2, second));
@@ -169,7 +190,7 @@ class OrchestrationChannelHandlerTest {
         List<HttpContext> contexts = new ArrayList<>();
         EmbeddedChannel channel = new EmbeddedChannel(
                 top.turboweb.http.server.channel.OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
-        FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.HEAD, "/head");
+        GateInboundHttpData request = getRequest(HttpMethod.HEAD, "/head");
 
         channel.writeInbound(new SequencedRequest(1, request));
 
@@ -182,13 +203,86 @@ class OrchestrationChannelHandlerTest {
     }
 
     @Test
+    void carrierBodyChunksAreAggregatedAndReferencesReturned() {
+        List<HttpContext> contexts = new ArrayList<>();
+        List<String> bodies = new ArrayList<>();
+        // 自定义解析器记录聚合后的请求体字节，证实分块在收集期被持有而非借用失效
+        HttpContentParser capturing = new HttpContentParser() {
+            @Override
+            public Set<ContentType> contentTypes() {
+                return Set.of(ContentType.create("text/plain"));
+            }
+
+            @Override
+            public Object parse(FullHttpRequest request, Charset defaultCharset) {
+                bodies.add(request.content().toString(StandardCharsets.UTF_8));
+                return "parsed";
+            }
+        };
+        EmbeddedChannel channel = new EmbeddedChannel(
+                OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts, List.of(capturing))).build());
+
+        DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/body");
+        head.headers().set("Content-Type", "text/plain");
+        GateInboundHttpData carrier = new GateInboundHttpData(head, () -> {
+        }, () -> {
+        });
+        ByteBuf first = Unpooled.buffer().writeBytes("hel".getBytes(StandardCharsets.UTF_8));
+        ByteBuf second = Unpooled.buffer().writeBytes("lo".getBytes(StandardCharsets.UTF_8));
+        carrier.enqueue(first);
+        carrier.enqueue(second);
+        carrier.complete();
+
+        channel.writeInbound(new SequencedRequest(1, carrier));
+
+        assertEquals(List.of("hello"), bodies, "订阅前入队的分块合并聚合为完整请求体");
+        assertEquals(1, contexts.size(), "聚合后的整块请求进入编排");
+        assertEquals(0, head.refCnt(), "编排后释放随载体转移的请求头引用");
+        assertEquals(0, first.refCnt(), "聚合出的整块请求引用归还后分块全部释放");
+        assertEquals(0, second.refCnt());
+        drainOutbound(channel);
+    }
+
+    @Test
+    void abortedBodyReleasesCollectedChunksAndHead() {
+        List<HttpContext> contexts = new ArrayList<>();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
+
+        DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/body");
+        GateInboundHttpData carrier = new GateInboundHttpData(head, () -> {
+        }, () -> {
+        });
+        ByteBuf first = Unpooled.buffer().writeBytes("hel".getBytes(StandardCharsets.UTF_8));
+        ByteBuf second = Unpooled.buffer().writeBytes("lo".getBytes(StandardCharsets.UTF_8));
+        carrier.enqueue(first);
+        carrier.enqueue(second);
+
+        // 请求体尚未收齐即开始聚合：分块已在收集期被持有
+        channel.writeInbound(new SequencedRequest(1, carrier));
+        // 连接中断使请求体异常终止：收集到的分块引用须一并归还，不得随错误信号丢弃
+        carrier.abort(new IllegalStateException("connection is closed"));
+
+        assertTrue(contexts.isEmpty(), "请求体未收齐不进入编排");
+        assertEquals(0, head.refCnt(), "异常终止时释放随载体转移的请求头引用");
+        assertEquals(0, first.refCnt(), "异常终止时归还已收集分块的引用");
+        assertEquals(0, second.refCnt());
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
     void rawRequestPassesThroughUnorchestrated() {
         List<HttpContext> contexts = new ArrayList<>();
         EmbeddedChannel channel = new EmbeddedChannel(
                 top.turboweb.http.server.channel.OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
-        FullHttpRequest upgrade = getRequest("/ws");
-        upgrade.headers().set("Upgrade", "websocket");
-        FullHttpRequest plain = getRequest("/a");
+        GateInboundHttpData upgrade = new GateInboundHttpData(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/ws") {{
+                    headers().set("Upgrade", "websocket");
+                }},
+                () -> {
+                }, () -> {
+                });
+        GateInboundHttpData plain = getRequest("/a");
 
         // 升级协议握手与未封章请求都不经本处理器，原样透传交由下游决定
         channel.writeInbound(upgrade);

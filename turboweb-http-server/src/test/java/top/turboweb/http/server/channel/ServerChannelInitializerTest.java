@@ -4,7 +4,6 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.embedded.EmbeddedChannel;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -75,7 +74,7 @@ class ServerChannelInitializerTest {
     }
 
     @Test
-    @DisplayName("http/1.1装配顺序：限流最前、出站门、codec、aggregator、应用")
+    @DisplayName("http/1.1装配顺序：限流最前、出站门、codec、入站门、应用")
     void assemblesHttp11PipelineInOrder() {
         List<String> events = new ArrayList<>();
         ServerApplicationManager manager = new ServerApplicationManager();
@@ -94,14 +93,14 @@ class ServerChannelInitializerTest {
             int limiterIndex = classes.indexOf(ConnectLimiterChannelHandler.class);
             int gateIndex = classes.indexOf(OutboundGateChannelHandler.class);
             int codecIndex = classes.indexOf(HttpServerCodec.class);
-            // aggregator 与 codec 成对出现，按 configureHttp11 顺序 codec 在前
+            // 入站门与 codec 成对出现，按 configureHttp11 顺序 codec 在前
             assertTrue(limiterIndex == 0, "限流器必须是管道首位，实际管道: " + classes);
             assertTrue(gateIndex > limiterIndex && gateIndex < codecIndex,
                     "出站门必须排在限流之后编解码之前，实际管道: " + classes);
             assertTrue(codecIndex > limiterIndex, "编解码器必须排在限流之后");
-            assertTrue(codecIndex >= 0 && classes.indexOf(HttpObjectAggregator.class) > codecIndex,
-                    "聚合器必须排在编解码之后");
-            assertTrue(classes.indexOf(TestMarkerHandler.class) > classes.indexOf(HttpObjectAggregator.class),
+            assertTrue(codecIndex >= 0 && classes.indexOf(InboundGateChannelHandler.class) > codecIndex,
+                    "入站门必须排在编解码之后");
+            assertTrue(classes.indexOf(TestMarkerHandler.class) > classes.indexOf(InboundGateChannelHandler.class),
                     "应用处理器必须排在协议层之后");
         } finally {
             channel.close();
@@ -109,7 +108,7 @@ class ServerChannelInitializerTest {
     }
 
     @Test
-    @DisplayName("配置空闲回收阈值时，空闲处理器装配在聚合器之后应用之前")
+    @DisplayName("配置空闲回收阈值时，空闲处理器装配在入站门之后应用之前")
     void assemblesIdleCloseHandlerWhenConfigured() {
         List<String> events = new ArrayList<>();
         ServerApplicationManager manager = new ServerApplicationManager();
@@ -125,8 +124,8 @@ class ServerChannelInitializerTest {
 
             List<Class<?>> classes = handlerClasses(channel);
             int idleIndex = classes.indexOf(IdleCloseChannelHandler.class);
-            assertTrue(idleIndex > classes.indexOf(HttpObjectAggregator.class),
-                    "空闲处理器必须排在聚合器之后，实际管道: " + classes);
+            assertTrue(idleIndex > classes.indexOf(InboundGateChannelHandler.class),
+                    "空闲处理器必须排在入站门之后，实际管道: " + classes);
             assertTrue(classes.indexOf(TestMarkerHandler.class) > idleIndex,
                     "空闲处理器必须排在应用之前，实际管道: " + classes);
         } finally {

@@ -1,6 +1,6 @@
 package top.turboweb.http.connection;
 
-import io.netty.handler.codec.http.FullHttpRequest;
+import top.turboweb.http.server.inbound.StreamInBoundHttpData;
 
 import java.util.Objects;
 
@@ -15,17 +15,17 @@ public final class SequencedRequest {
     /** 本请求的序列号 */
     private final long sequence;
 
-    /** 承载的原始请求 */
-    private final FullHttpRequest request;
+    /** 承载的流式入站请求载体 */
+    private final StreamInBoundHttpData request;
 
     /**
      * 建立序列化入站请求信使。
      *
      * @param sequence 本请求的序列号
-     * @param request  原始请求，不能为空
+     * @param request  流式入站请求载体，不能为空
      * @throws NullPointerException 当 {@code request} 为 {@code null} 时抛出
      */
-    public SequencedRequest(long sequence, FullHttpRequest request) {
+    public SequencedRequest(long sequence, StreamInBoundHttpData request) {
         this.sequence = sequence;
         this.request = Objects.requireNonNull(request, "request can not be null");
     }
@@ -40,11 +40,11 @@ public final class SequencedRequest {
     }
 
     /**
-     * 获取承载的原始请求。
+     * 获取承载的流式入站请求载体。
      *
-     * @return 原始请求
+     * @return 流式入站请求载体
      */
-    public FullHttpRequest request() {
+    public StreamInBoundHttpData request() {
         return request;
     }
 }

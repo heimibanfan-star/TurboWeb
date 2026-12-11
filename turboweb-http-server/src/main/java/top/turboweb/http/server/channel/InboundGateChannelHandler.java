@@ -16,6 +16,8 @@ import top.turboweb.http.server.inbound.StreamInBoundHttpData;
  * <p>
  * 请求头到达即产生 {@link StreamInBoundHttpData} 载体向下游派发一次，
  * 其后的请求体分块 retain 入队喂入载体的请求体热流，不再向下游派发；请求体收齐时结束热流。
+ * 头消息自身即终止块时（http2 首部帧带 END_STREAM，流编解码产出整块请求），
+ * 其请求体随头一并入队并立即收齐，整块消息的引用随载体转移给下游，本处理器不再释放。
  * 下游订阅者消费分块的速度经读信号反馈到本处理器，按字节水位裁决是否继续从通道读取，
  * 形成入站背压：队列达到高水位即停读，消费回落后再恢复读取。
  * </p>
@@ -75,12 +77,28 @@ public class InboundGateChannelHandler extends ChannelInboundHandlerAdapter {
                 ReferenceCountUtil.release(head);
                 return;
             }
-            current = new GateInboundHttpData(head, () -> signalRead(ctx), () -> signalTermination(ctx));
+            GateInboundHttpData carrier = new GateInboundHttpData(head, () -> signalRead(ctx), () -> signalTermination(ctx));
+            current = carrier;
             discarding = false;
             streaming = true;
             ctx.channel().config().setAutoRead(false);
-            ctx.fireChannelRead(current);
-            tryRead(ctx);
+            if (msg instanceof HttpContent content) {
+                // 头消息自带请求体（http2 首部帧带 END_STREAM 时流编解码产出整块请求）：
+                // 先取分块并收齐再派发载体，派发后整块消息的引用归下游，本处理器不得再触碰
+                ByteBuf buf = content.content();
+                if (buf.isReadable()) {
+                    buf.retain();
+                    carrier.enqueue(buf);
+                }
+                carrier.complete();
+                ctx.fireChannelRead(carrier);
+                current = null;
+                streaming = false;
+                ctx.channel().config().setAutoRead(true);
+            } else {
+                ctx.fireChannelRead(carrier);
+                tryRead(ctx);
+            }
             return;
         }
         if (msg instanceof HttpContent content) {
@@ -97,13 +115,15 @@ public class InboundGateChannelHandler extends ChannelInboundHandlerAdapter {
                 ctx.fireChannelRead(msg);
                 return;
             }
+            // 交付期间下游可能提前终止载体并清空在收状态，本段一律使用局部引用
+            GateInboundHttpData carrier = current;
             ByteBuf buf = content.content();
             if (buf.isReadable()) {
                 buf.retain();
-                current.enqueue(buf);
+                carrier.enqueue(buf);
             }
             if (content instanceof LastHttpContent) {
-                current.complete();
+                carrier.complete();
                 current = null;
                 streaming = false;
                 ctx.channel().config().setAutoRead(true);

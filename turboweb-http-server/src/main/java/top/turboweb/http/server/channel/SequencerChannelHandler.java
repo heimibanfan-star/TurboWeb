@@ -3,12 +3,12 @@ package top.turboweb.http.server.channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
-import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.util.ReferenceCountUtil;
 import top.turboweb.http.connection.SequencedDataChunk;
 import top.turboweb.http.connection.SequencedRequest;
+import top.turboweb.http.server.inbound.StreamInBoundHttpData;
 
 import io.netty.util.concurrent.EventExecutor;
 
@@ -25,10 +25,11 @@ import java.util.concurrent.RejectedExecutionException;
  * 定序处理器：同一连接上并发处理的请求，其响应必须按请求到达顺序写出——
  * 前一序列的响应写出终止块之后，后续序列的响应才允许写到管道上（HTTP/1.1 管线化语义）。
  * <p>
- * 入站方向：普通请求经本处理器分配自增序列号，封章为 {@link SequencedRequest} 向下游派发，
+ * 入站方向：普通请求载体经本处理器分配自增序列号，封章为 {@link SequencedRequest} 向下游派发，
  * 下游以序列号建立携带该号的连接，其响应方可凭号定序；升级协议握手等携带Upgrade头的
  * 请求不经定序，原样透传不占序列号。在途请求数（请求游标与写出游标的差值）在派发时裁决，
  * 超过上限视为客户端异常积压：断开连接，缓冲中的写出凭据以失败收场，本请求不再派发。
+ * 拒收的载体以异常终止其请求体流并释放请求头引用，入站门据此恢复读控、丢弃残余分块。
  * <p>
  * 出站方向：序列号与写出游标一致的响应分块即时透传；提前写出的响应整体缓冲——
  * 同一序列的分块以链表按写出顺序串接，链表所属响应以序列号为序入堆。
@@ -78,31 +79,40 @@ public class SequencerChannelHandler extends ChannelDuplexHandler {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         // 升级协议握手等非普通请求不经定序，不占序列号，原样透传
-        if (!(msg instanceof FullHttpRequest request) || request.headers().contains(HttpHeaderNames.UPGRADE)) {
+        if (!(msg instanceof StreamInBoundHttpData carrier) || carrier.request().headers().contains(HttpHeaderNames.UPGRADE)) {
             ctx.fireChannelRead(msg);
             return;
         }
         if (closed) {
-            // 断连后残余流入的请求直接释放，不再派发
-            request.release();
+            // 断连后残余流入的请求载体以异常终止，不再派发
+            reject(carrier, "connection is closed");
             return;
         }
         long sequence = ++sequenceAllocator;
         if (sequence < 0) {
             // 序列号分配器越过Long上界回绕为负，序列比较与游标差值语义失效：断开连接回收
-            request.release();
+            reject(carrier, "sequence allocator overflow");
             closeAndFail(ctx);
             return;
         }
         if (sequence - (writeCursor - 1) > maxInFlightResponses) {
             // 在途请求数（请求游标与写出游标的差值）超过上限：
             // 客户端异常积压，断开连接，本请求不再派发
-            request.release();
+            reject(carrier, "too many in-flight requests");
             closeAndFail(ctx);
             return;
         }
         // 入站封章：携带分配的序列号向下游派发
-        ctx.fireChannelRead(new SequencedRequest(sequence, request));
+        ctx.fireChannelRead(new SequencedRequest(sequence, carrier));
+    }
+
+    /**
+     * 拒收请求载体：以异常终止其请求体流（入站门据此恢复读控并丢弃残余分块），
+     * 并释放随载体转移的请求头引用。本处理器即该载体的最终消费方。
+     */
+    private void reject(StreamInBoundHttpData carrier, String reason) {
+        carrier.abort(new IllegalStateException(reason));
+        ReferenceCountUtil.release(carrier.request());
     }
 
     @Override

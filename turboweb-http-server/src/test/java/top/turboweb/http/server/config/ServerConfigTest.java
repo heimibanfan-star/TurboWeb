@@ -30,6 +30,7 @@ class ServerConfigTest {
         assertEquals(1024 * 1024 * 10, config.getMaxContentLength());
         assertFalse(config.isEnableHttp2());
         assertEquals(60000L, config.getIdleCloseTime(), "缺省启用空闲回收60秒");
+        assertEquals(1024 * 1024, config.getHighWatermark(), "缺省请求体队列高水位1MB");
         Http2Settings defaults = config.getHttp2Settings();
         assertNotNull(defaults);
         // 这批 getter 在 Netty 里混用 Long 与 int 返回；统一 (long) 转换后必然走
@@ -72,6 +73,15 @@ class ServerConfigTest {
         assertEquals(30000L, ServerConfig.builder().idleCloseTime(30000).build().getIdleCloseTime());
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().idleCloseTime(-1),
                 "负数阈值必须立即抛出");
+    }
+
+    @Test
+    @DisplayName("highWatermark 被原样承载且非正数立即拒绝")
+    void highWatermarkIsCarriedAndValidated() {
+        assertEquals(4096, ServerConfig.builder().highWatermark(4096).build().getHighWatermark());
+        assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().highWatermark(0),
+                "高水位为0意味着任何分块都停读，必须立即抛出");
+        assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().highWatermark(-1));
     }
 
     @Test

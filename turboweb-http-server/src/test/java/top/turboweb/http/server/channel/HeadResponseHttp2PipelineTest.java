@@ -6,7 +6,6 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http2.Http2DataFrame;
 import io.netty.handler.codec.http2.Http2Frame;
@@ -42,7 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * HTTP/2 子流管道的 HEAD 响应协议锚：按服务器装配口径把流编解码（服务端方向）、聚合器、
+ * HTTP/2 子流管道的 HEAD 响应协议锚：按服务器装配口径把流编解码（服务端方向）、入站门、
  * 定序处理器与编排处理器串成子流管道，业务返回经真实编排器与响应写出器落到编解码器，
  * 再以出站帧断言协议形态。
  * <p>HEAD 响应的结束由 END_STREAM 表达且不带消息体数据，首部帧保留完整响应体长度；
@@ -102,11 +101,11 @@ class HeadResponseHttp2PipelineTest {
         return new ResourceManager.Builder().build(builtins);
     }
 
-    /** 装配 http2 子流管道：流编解码与聚合器在前，定序与编排在后，与服务器装配次序一致 */
+    /** 装配 http2 子流管道：流编解码与入站门在前，定序与编排在后，与服务器装配次序一致 */
     private static EmbeddedChannel pipeline(Object result) {
         return new EmbeddedChannel(
                 new Http2StreamFrameToHttpObjectCodec(true),
-                new HttpObjectAggregator(2048),
+                new InboundGateChannelHandler(2048),
                 new SequencerChannelHandler(16),
                 OrchestrationChannelHandler.builder().orchestrator(orchestrator(result)).build());
     }

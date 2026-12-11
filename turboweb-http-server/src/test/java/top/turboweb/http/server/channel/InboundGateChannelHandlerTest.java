@@ -471,6 +471,69 @@ class InboundGateChannelHandlerTest {
         ch.finish();
     }
 
+    @Test
+    void fullRequestHeadDeliversBodyAndRestoresAutoRead() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024));
+        ByteBuf data = buf("hello");
+        FullHttpRequest full = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload", data);
+
+        ch.writeInbound(full);
+
+        StreamInBoundHttpData carrier = ch.readInbound();
+        assertSame(full, carrier.request(), "整块请求作为头消息到达，载体承载同一对象");
+        assertTrue(ch.config().isAutoRead(), "头消息自带终止块，请求体立即收齐");
+
+        List<ByteBuf> retained = carrier.receiveBody().map(ByteBuf::retain).collectList().block();
+        assertNotNull(retained);
+        assertEquals(1, retained.size());
+        assertEquals("hello", retained.getFirst().toString(StandardCharsets.UTF_8));
+        retained.forEach(ByteBuf::release);
+        // 整块消息的引用随载体转移给下游，本处理器不释放
+        assertEquals(1, full.refCnt());
+        full.release();
+        assertEquals(0, data.refCnt());
+
+        // 在收状态已清空，下一请求照常门控
+        ch.writeInbound(post("/next"));
+        assertNotNull(ch.readInbound());
+        assertFalse(ch.config().isAutoRead());
+        ch.finish();
+    }
+
+    @Test
+    void bodylessFullRequestCompletesBodyImmediately() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024));
+        FullHttpRequest full = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/a");
+
+        ch.writeInbound(full);
+
+        StreamInBoundHttpData carrier = ch.readInbound();
+        assertTrue(ch.config().isAutoRead(), "无体整块请求立即收齐");
+        List<ByteBuf> chunks = carrier.receiveBody().collectList().block();
+        assertNotNull(chunks);
+        assertTrue(chunks.isEmpty(), "无体请求的请求体流订阅即正常结束");
+        assertEquals(1, full.refCnt());
+        full.release();
+        ch.finish();
+    }
+
+    @Test
+    void fullRequestHeadRejectedDownstreamKeepsGateConsistent() {
+        EmbeddedChannel ch = new EmbeddedChannel(new InboundGateChannelHandler(1024), new SequencerChannelHandler(1));
+        ch.writeInbound(post("/1"));
+        assertNotNull(ch.readInbound(), "首个请求占满在途窗口");
+
+        ByteBuf data = buf("hello");
+        FullHttpRequest full = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/2", data);
+        // 整块请求作为头消息到达即被下游拒收：终止信号同步清空在收状态，门不得再触碰该载体
+        ch.writeInbound(full);
+
+        assertEquals(0, full.refCnt(), "拒收方释放随载体转移的请求头引用");
+        assertEquals(0, data.refCnt(), "头消息自带的请求体分块不泄漏");
+        assertTrue(ch.config().isAutoRead(), "拒收后恢复自动读");
+        assertFalse(ch.isOpen(), "在途请求数超过阈值断开连接");
+    }
+
     /** 手动需求订阅者：onNext 内记录交付内容与组合分块形态，可选 retain 持有 */
     private static final class RecordingSubscriber extends BaseSubscriber<ByteBuf> {
 

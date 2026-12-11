@@ -18,6 +18,8 @@ public interface StreamInBoundHttpData {
 
     /**
      * 获取请求头（请求行与消息头），不含请求体。
+     * <p>请求头若为引用计数对象（整块请求作为头消息到达时），其引用随载体转移给最终消费方，
+     * 由消费方用毕释放；非引用计数的请求头无释放义务。</p>
      *
      * @return 请求头
      */
@@ -31,4 +33,13 @@ public interface StreamInBoundHttpData {
      * @return 请求体分块流
      */
     Flux<ByteBuf> receiveBody();
+
+    /**
+     * 异常终止请求体流：释放尚未交付的分块，订阅者以给定异常收场。
+     * <p>幂等操作：重复调用不触发额外释放或信号。终止后入队的分块就地释放。
+     * 调用方须确保终止信号仅触发一次（由载体内部守卫）。</p>
+     *
+     * @param cause 终止原因
+     */
+    void abort(Throwable cause);
 }

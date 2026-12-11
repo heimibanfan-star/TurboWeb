@@ -4,7 +4,6 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
-import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http2.Http2FrameCodec;
 import io.netty.handler.codec.http2.Http2FrameCodecBuilder;
@@ -26,7 +25,7 @@ import java.util.Objects;
  * 按 限流 → 出站门 → ssl → 编解码（或http2协议协商）→ 应用 的固定顺序装配连接管道。
  * <p>
  * 本类只负责服务器级传输处理器的装配，应用处理器统一委托 {@link ServerApplicationManager#configure(ChannelPipeline)}
- * 在协议层就绪后追加，因此应用始终排在协议编解码之后；服务器级参数（限流上限、ssl上下文、聚合器最大内容长度、
+ * 在协议层就绪后追加，因此应用始终排在协议编解码之后；服务器级参数（限流上限、ssl上下文、请求体队列高水位、
  * http2设置）全部取自构造时传入的 {@link ServerConfig}。
  * <p>
  * 装配顺序固定为：
@@ -36,11 +35,11 @@ import java.util.Objects;
  *     <li>出站门：通道不可写期间暂扣出站消息与冲刷事件，持有连接级暂扣状态，每连接新建独立实例，
  *     置于ssl与编解码之前，先于全部应用与协议处理器接管出站；</li>
  *     <li>ssl：ssl上下文可共享，{@link SslHandler} 每连接新建，未配置ssl上下文时不装配；</li>
- *     <li>编解码：未启用http2时每连接新建 {@link HttpServerCodec} 与 {@link HttpObjectAggregator}
- *     （聚合器最大内容长度取传入配置），随后委托应用管理器装配应用；启用http2时改装
+ *     <li>编解码：未启用http2时每连接新建 {@link HttpServerCodec} 与 {@link InboundGateChannelHandler}
+ *     （入站门请求体队列高水位取传入配置），随后委托应用管理器装配应用；启用http2时改装
  *     {@link ApplicationProtocolNegotiationHandler}：ALPN协商为h2时装配 {@link Http2FrameCodec} 与
- *     {@link Http2MultiplexHandler}，每条子流管道装好流编解码与聚合器后再装配应用；协商降级为http/1.1时
- *     回退装配http编解码与聚合器后装配应用；</li>
+ *     {@link Http2MultiplexHandler}，每条子流管道装好流编解码与入站门后再装配应用；协商降级为http/1.1时
+ *     回退装配http编解码与入站门后装配应用；</li>
  *     <li>应用：委托 {@link ServerApplicationManager#configure(ChannelPipeline)} 按注册顺序追加到管道尾部。</li>
  * </ol>
  * 启用http2时应用不会直接追加在连接管道上（协商回调内才装配协议编解码，应用须排在其后），
@@ -69,7 +68,7 @@ public final class ServerChannelInitializer extends ChannelInitializer<Channel> 
     private final ConnectLimiterChannelHandler connectLimiter;
 
     /**
-     * 服务器配置（不可变），限流之外的全部装配参数（ssl、聚合器长度、http2设置）均取自本配置
+     * 服务器配置（不可变），限流之外的全部装配参数（ssl、请求体队列高水位、http2设置）均取自本配置
      */
     private final ServerConfig serverConfig;
 
@@ -113,7 +112,7 @@ public final class ServerChannelInitializer extends ChannelInitializer<Channel> 
                     if (ApplicationProtocolNames.HTTP_2.equals(protocol)) {
                         configureHttp2(ctx.pipeline());
                     } else if (ApplicationProtocolNames.HTTP_1_1.equals(protocol)) {
-                        // 协商降级为http/1.1：回退装配http编解码与聚合器后装配应用
+                        // 协商降级为http/1.1：回退装配http编解码与入站门后装配应用
                         configureHttp11(ctx.pipeline());
                     } else {
                         throw new IllegalStateException("unknown protocol: " + protocol);
@@ -121,7 +120,7 @@ public final class ServerChannelInitializer extends ChannelInitializer<Channel> 
                 }
             });
         } else {
-            // http/1.1：编解码每连接新建，聚合器最大内容长度取服务器配置，随后委托应用管理器装配应用
+            // http/1.1：编解码每连接新建，入站门请求体队列高水位取服务器配置，随后委托应用管理器装配应用
             configureHttp11(pipeline);
         }
         log.debug("Base handlers and runtimes assembled for connection [{}] (http2: {})",
@@ -130,7 +129,7 @@ public final class ServerChannelInitializer extends ChannelInitializer<Channel> 
 
     /**
      * 装配http2处理器：帧编解码器（携带服务器配置中的http2设置）与多路复用处理器，
-     * 每条子流管道装好流编解码与聚合器（聚合后子流收到的即为FullHttpRequest）后装配应用
+     * 每条子流管道装好流编解码与入站门（子流收到的即为流式请求载体）后装配应用
      */
     private void configureHttp2(ChannelPipeline pipeline) {
         Http2FrameCodec frameCodec = Http2FrameCodecBuilder
@@ -142,9 +141,9 @@ public final class ServerChannelInitializer extends ChannelInitializer<Channel> 
             @Override
             protected void initChannel(Channel ch) {
                 ChannelPipeline streamPipeline = ch.pipeline();
-                // 子流双向编解码（服务端方向）与聚合器：聚合后子流管道收到的即为FullHttpRequest
+                // 子流双向编解码（服务端方向）与入站门：流式交付请求体分块，按水位背压
                 streamPipeline.addLast(new Http2StreamFrameToHttpObjectCodec(true));
-                streamPipeline.addLast(new HttpObjectAggregator(serverConfig.getMaxContentLength()));
+                streamPipeline.addLast(new InboundGateChannelHandler(serverConfig.getHighWatermark()));
                 // 协议层就绪，委托应用管理器按注册顺序装配应用
                 serverApplicationManager.configure(streamPipeline);
             }
@@ -152,15 +151,15 @@ public final class ServerChannelInitializer extends ChannelInitializer<Channel> 
     }
 
     /**
-     * 装配http/1.1编解码（每连接新建）、空闲回收处理器（配置了阈值时置于聚合器之后应用之前，
+     * 装配http/1.1编解码（每连接新建）、空闲回收处理器（配置了阈值时置于入站门之后应用之前，
      * 其空闲判定只计入真正流向socket的读写，定序处理器缓冲中未放行的写出不计入活动）
      * 并随后委托应用管理器装配应用，同时用于未启用http2的连接管道与http2协商降级的
      * 回退装配，装配前按类型去重
      */
     private void configureHttp11(ChannelPipeline pipeline) {
-        if (pipeline.get(HttpServerCodec.class) == null && pipeline.get(HttpObjectAggregator.class) == null) {
+        if (pipeline.get(HttpServerCodec.class) == null && pipeline.get(InboundGateChannelHandler.class) == null) {
             pipeline.addLast(new HttpServerCodec());
-            pipeline.addLast(new HttpObjectAggregator(serverConfig.getMaxContentLength()));
+            pipeline.addLast(new InboundGateChannelHandler(serverConfig.getHighWatermark()));
         }
         if (serverConfig.getIdleCloseTime() > 0 && pipeline.get(IdleCloseChannelHandler.class) == null) {
             pipeline.addLast(new IdleCloseChannelHandler(serverConfig.getIdleCloseTime()));
