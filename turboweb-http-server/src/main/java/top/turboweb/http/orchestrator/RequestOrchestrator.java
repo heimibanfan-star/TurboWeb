@@ -11,10 +11,12 @@ import top.turboweb.http.cookie.HttpCookies;
 import top.turboweb.http.session.DefaultHttpSession;
 import top.turboweb.http.session.HttpSession;
 import top.turboweb.http.session.SessionManager;
+import top.turboweb.http.session.SessionCookieNames;
 import top.turboweb.http.session.SessionManagerHolder;
 import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.core.message.ByteResponseMessage;
+import top.turboweb.http.core.message.HeaderNames;
 import top.turboweb.http.core.message.HttpResponseMessage;
 import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.orchestrator.writer.MessageWriteHandler;
@@ -200,9 +202,9 @@ public class RequestOrchestrator {
         // 请求行、来源头与预检请求头在流程入口快照：链执行后写 CORS 头与请求日志只读快照
         String method = request.method().name();
         String uri = request.uri();
-        String origin = request.headers().get("Origin");
-        String requestedMethod = request.headers().get("Access-Control-Request-Method");
-        String requestedHeaders = request.headers().get("Access-Control-Request-Headers");
+        String origin = request.headers().get(HeaderNames.ORIGIN);
+        String requestedMethod = request.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_METHOD);
+        String requestedHeaders = request.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_HEADERS);
         HttpResponseMessage<?> message;
         // 仅 Fetch 定义的预检（OPTIONS 且带 Access-Control-Request-Method）由框架直接应答：
         // 客户端发出的预检不携带凭证，进链交由鉴权中间件判定会一律拒绝、使跨域请求全面失效
@@ -320,7 +322,7 @@ public class RequestOrchestrator {
         HttpContext context = assembleContext(request, connectSession, sessionManager);
         HttpSession httpSession = context.httpSession();
         // 会话标识在链执行前快照：链内可能改写 Cookie，善后比对以装配期取值为准
-        String originSessionId = context.cookies().getCookie("JSESSIONID");
+        String originSessionId = context.cookies().getCookie(SessionCookieNames.JSESSIONID);
         try {
             // 执行中间件
             Object result = middleware.invoke(context);
@@ -330,14 +332,14 @@ public class RequestOrchestrator {
                     : resultToMessageHandler.convert(result, defaultCharset);
             // 处理Cookie
             for (String setCookie : context.cookies().toSetCookies(defaultCharset)) {
-                responseMessage.headers().add("Set-Cookie", setCookie);
+                responseMessage.headers().add(HeaderNames.SET_COOKIE, setCookie);
             }
             // 处理session
             if (httpSession.sessionId() != null
                     && (!Objects.equals(httpSession.sessionId(), originSessionId)
                     || httpSession.pathIsUpdate())) {
-                responseMessage.headers().add("Set-Cookie",
-                        "JSESSIONID=" + httpSession.sessionId() + "; Path=" + httpSession.getPath() + "; HttpOnly");
+                responseMessage.headers().add(HeaderNames.SET_COOKIE,
+                        SessionCookieNames.JSESSIONID + "=" + httpSession.sessionId() + "; Path=" + httpSession.getPath() + "; HttpOnly");
             }
             return responseMessage;
         } finally {
@@ -366,7 +368,7 @@ public class RequestOrchestrator {
                                         SessionManager sessionManager) {
         // 初始化Cookie
         HttpCookies cookies = new DefaultHttpCookies(request.headers());
-        String originSessionId = cookies.getCookie("JSESSIONID");
+        String originSessionId = cookies.getCookie(SessionCookieNames.JSESSIONID);
         // 请求对象在编排器内转化为上下文的对外契约：请求体内容先就位，再连同请求装配为请求消息；
         // HEAD 请求不携带请求体，内容留 null 装配为无体消息
         Object content = HttpMethod.HEAD == request.method()
@@ -415,7 +417,7 @@ public class RequestOrchestrator {
      */
     private ByteResponseMessage optionsResponse() {
         ByteResponseMessage message = new ByteResponseMessage(StatusLine.OK, new byte[0]);
-        message.headers().set("Content-Type", "text/html;charset=utf-8");
+        message.headers().set(HeaderNames.CONTENT_TYPE, "text/html;charset=utf-8");
         return message;
     }
 
@@ -428,7 +430,7 @@ public class RequestOrchestrator {
     private ByteResponseMessage toManyRequestsResponse() {
         ByteResponseMessage message = new ByteResponseMessage(
                 StatusLine.TOO_MANY_REQUESTS, "too many request".getBytes(StandardCharsets.UTF_8));
-        message.headers().set("Content-Type", "text/plain;charset=utf-8");
+        message.headers().set(HeaderNames.CONTENT_TYPE, "text/plain;charset=utf-8");
         return message;
     }
 
