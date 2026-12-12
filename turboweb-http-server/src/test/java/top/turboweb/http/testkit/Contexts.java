@@ -6,6 +6,7 @@ import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.context.HttpContext;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
+import top.turboweb.http.server.inbound.GateInboundHttpData;
 import top.turboweb.server.application.ResourceManager;
 
 import java.nio.charset.Charset;
@@ -65,7 +66,9 @@ public final class Contexts {
         if (HttpMethod.HEAD == request.method()) {
             return null;
         }
+        GateInboundHttpData carrier = Carriers.of(request);
         return new HttpContentParserManager(defaultCharset, List.of(),
-                new ResourceManager.Builder().build(new LinkedHashMap<>())).parse(request);
+                new ResourceManager.Builder().build(new LinkedHashMap<>()))
+                .parse(carrier.request(), carrier.receiveBody());
     }
 }

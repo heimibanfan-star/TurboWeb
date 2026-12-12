@@ -16,6 +16,7 @@ import top.turboweb.http.orchestrator.parser.FormContentParser;
 import top.turboweb.http.orchestrator.parser.JsonContentParser;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.request.JsonRequestMessage;
+import top.turboweb.http.testkit.Carriers;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.cookie.HttpCookie;
@@ -334,7 +335,8 @@ class ParamInfoParsersTest {
     private static FormRequestMessage.FormData formContentOf(String urlencoded) {
         FullHttpRequest request = Requests.postForm("/fixture", urlencoded);
         try {
-            return (FormRequestMessage.FormData) new FormContentParser().parse(request, StandardCharsets.UTF_8);
+            return (FormRequestMessage.FormData) new FormContentParser()
+                    .parse(request, Carriers.bodyOf(request), StandardCharsets.UTF_8);
         } finally {
             Requests.release(request);
         }
@@ -352,7 +354,8 @@ class ParamInfoParsersTest {
         FullHttpRequest request = Requests.raw(HttpMethod.POST, "/fixture",
                 "multipart/form-data; boundary=B", body.toString(), StandardCharsets.UTF_8);
         try {
-            return (FormRequestMessage.MultipartFormData) new FormContentParser().parse(request, StandardCharsets.UTF_8);
+            return (FormRequestMessage.MultipartFormData) new FormContentParser()
+                    .parse(request, Carriers.bodyOf(request), StandardCharsets.UTF_8);
         } finally {
             Requests.release(request);
         }
@@ -362,7 +365,8 @@ class ParamInfoParsersTest {
     private static String jsonContentOf(String jsonBody) {
         FullHttpRequest request = Requests.postJson("/fixture", jsonBody);
         try {
-            return (String) new JsonContentParser().parse(request, StandardCharsets.UTF_8);
+            return (String) new JsonContentParser()
+                    .parse(request, Carriers.bodyOf(request), StandardCharsets.UTF_8);
         } finally {
             Requests.release(request);
         }

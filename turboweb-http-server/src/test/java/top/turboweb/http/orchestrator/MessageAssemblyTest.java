@@ -8,6 +8,7 @@ import top.turboweb.http.orchestrator.parser.FormContentParser;
 import top.turboweb.http.orchestrator.parser.JsonContentParser;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.request.JsonRequestMessage;
+import top.turboweb.http.testkit.Carriers;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
@@ -161,11 +162,11 @@ class MessageAssemblyTest {
         FullHttpRequest json = Requests.postJson("/x", "{}");
         FullHttpRequest form = Requests.postForm("/x", "a=1");
         try {
-            Object jsonData = new JsonContentParser().parse(json, StandardCharsets.UTF_8);
+            Object jsonData = new JsonContentParser().parse(json, Carriers.bodyOf(json), StandardCharsets.UTF_8);
             assertInstanceOf(JsonRequestMessage.class,
                     RequestOrchestrator.assembleMessage(json, jsonData, StandardCharsets.UTF_8),
                     "内置 JSON 内容装配为 JSON 请求消息");
-            Object formData = new FormContentParser().parse(form, StandardCharsets.UTF_8);
+            Object formData = new FormContentParser().parse(form, Carriers.bodyOf(form), StandardCharsets.UTF_8);
             assertInstanceOf(FormRequestMessage.class,
                     RequestOrchestrator.assembleMessage(form, formData, StandardCharsets.UTF_8),
                     "内置表单内容装配为表单请求消息");
@@ -203,7 +204,7 @@ class MessageAssemblyTest {
     void nullRequestIsRejected() {
         NullPointerException ex = assertThrows(NullPointerException.class,
                 () -> RequestOrchestrator.assembleMessage(null, NO_CONTENT, StandardCharsets.UTF_8));
-        assertEquals("request can not be null", ex.getMessage());
+        assertEquals("head can not be null", ex.getMessage());
     }
 
     @Test

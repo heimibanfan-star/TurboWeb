@@ -1,7 +1,7 @@
 package top.turboweb.http.orchestrator.parser;
 
-import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpRequest;
 
 import java.nio.charset.Charset;
 import java.util.Locale;
@@ -17,7 +17,7 @@ public class HttpRequestHelper {
      * @param request 请求对象
      * @return 请求格式；Content-Type 头缺失或为空白时返回 null（与 {@link #getRequestCharset} 的空白视同缺失口径一致）
      */
-    public static String getContentType(FullHttpRequest request) {
+    public static String getContentType(HttpRequest request) {
         String contentType = request.headers().get(HttpHeaderNames.CONTENT_TYPE);
         if (contentType == null || contentType.isBlank()) {
             return null;
@@ -26,14 +26,14 @@ public class HttpRequestHelper {
     }
 
     /**
-     * 从 FullHttpRequest 中提取请求体编码：请求头 Content-Type 显式声明 charset 时优先采用，
+     * 从请求头中提取请求体编码：请求头 Content-Type 显式声明 charset 时优先采用，
      * 未声明（头缺失、无 charset 段、charset 名为空白或不可识别）时回落到给定的缺省编码
-     * @param request FullHttpRequest 对象，为 null 时直接返回 fallback
+     * @param request 请求头对象，为 null 时直接返回 fallback
      * @param fallback 缺省编码（装配期判定并随请求传递），不能为 null
      * @return 请求体字符编码
      * @throws NullPointerException fallback 为 null
      */
-    public static Charset getRequestCharset(FullHttpRequest request, Charset fallback) {
+    public static Charset getRequestCharset(HttpRequest request, Charset fallback) {
         Objects.requireNonNull(fallback, "fallback can not be null");
         if (request == null) {
             return fallback;

@@ -1,13 +1,17 @@
 package top.turboweb.http.orchestrator.parser;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpRequest;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import top.turboweb.http.core.MultipartFile;
 import top.turboweb.http.core.ContentType;
 import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.exception.RequestParseException;
 import top.turboweb.http.request.FormRequestMessage;
+import top.turboweb.http.testkit.Carriers;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.server.application.ResourceManager;
 import top.turboweb.server.application.ResourceProvider;
@@ -73,7 +77,7 @@ class HttpContentParserManagerTest {
         }
 
         @Override
-        public Object parse(FullHttpRequest request, Charset defaultCharset) {
+        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
             this.seenCharset = defaultCharset;
             return new MarkerContent();
         }
@@ -105,15 +109,28 @@ class HttpContentParserManagerTest {
 
     @Test
     void nullRequestIsRejected() {
-        NullPointerException ex = assertThrows(NullPointerException.class, () -> manager().parse(null));
-        assertEquals("request can not be null", ex.getMessage());
+        NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> manager().parse(null, Flux.empty()));
+        assertEquals("head can not be null", ex.getMessage());
+    }
+
+    @Test
+    void nullBodyIsRejected() {
+        FullHttpRequest req = Requests.postJson("/x", "{}");
+        try {
+            NullPointerException ex = assertThrows(NullPointerException.class,
+                    () -> manager().parse(req, null));
+            assertEquals("body can not be null", ex.getMessage());
+        } finally {
+            Requests.release(req);
+        }
     }
 
     @Test
     void urlencodedRequestRoutesToFormContent() {
         FullHttpRequest req = Requests.postForm("/x", "name=alice&tag=a&tag=b");
         try {
-            Object content = manager().parse(req);
+            Object content = manager().parse(req, Carriers.bodyOf(req));
             FormRequestMessage.FormData form = assertInstanceOf(FormRequestMessage.FormData.class, content);
             assertEquals(List.of("alice"), form.formParams().get("name"));
             assertEquals(List.of("a", "b"), form.formParams().get("tag"));
@@ -126,7 +143,7 @@ class HttpContentParserManagerTest {
     void multipartRequestRoutesToFormContent() {
         FullHttpRequest req = multipart();
         try {
-            Object content = manager().parse(req);
+            Object content = manager().parse(req, Carriers.bodyOf(req));
             FormRequestMessage.MultipartFormData form =
                     assertInstanceOf(FormRequestMessage.MultipartFormData.class, content);
             List<MultipartFile> docs = form.formFiles().get("doc");
@@ -141,7 +158,7 @@ class HttpContentParserManagerTest {
     void jsonRequestRoutesToJsonContent() {
         FullHttpRequest req = Requests.postJson("/x", "{\"a\":1}");
         try {
-            Object content = manager().parse(req);
+            Object content = manager().parse(req, Carriers.bodyOf(req));
             String json = assertInstanceOf(String.class, content);
             assertEquals("{\"a\":1}", json);
         } finally {
@@ -155,14 +172,16 @@ class HttpContentParserManagerTest {
         FullHttpRequest multipartReq = multipart();
         FullHttpRequest jsonReq = Requests.postJson("/x", "{}");
         try {
-            assertInstanceOf(FormRequestMessage.FormData.class, manager().parse(formReq),
+            assertInstanceOf(FormRequestMessage.FormData.class,
+                    manager().parse(formReq, Carriers.bodyOf(formReq)),
                     "表单渠道就是内置表单内容类，取数方按具体类认领");
             FormRequestMessage.MultipartFormData multipart = assertInstanceOf(
-                    FormRequestMessage.MultipartFormData.class, manager().parse(multipartReq));
+                    FormRequestMessage.MultipartFormData.class,
+                    manager().parse(multipartReq, Carriers.bodyOf(multipartReq)));
             assertInstanceOf(AutoCloseable.class, multipart,
                     "持有解码器的多部分表单内容实现 AutoCloseable 进入统一关闭通道");
             multipart.close();
-            assertInstanceOf(String.class, manager().parse(jsonReq),
+            assertInstanceOf(String.class, manager().parse(jsonReq, Carriers.bodyOf(jsonReq)),
                     "JSON 渠道产出内置解析器解析的字符串");
         } finally {
             Requests.release(formReq);
@@ -179,7 +198,8 @@ class HttpContentParserManagerTest {
         try {
             HttpContentParserManager gbkManager =
                     new HttpContentParserManager(Charset.forName("GBK"), List.of(), provider());
-            assertEquals("{\"n\":\"张三\"}", assertInstanceOf(String.class, gbkManager.parse(req)));
+            assertEquals("{\"n\":\"张三\"}",
+                    assertInstanceOf(String.class, gbkManager.parse(req, Carriers.bodyOf(req))));
         } finally {
             Requests.release(req);
         }
@@ -190,7 +210,7 @@ class HttpContentParserManagerTest {
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "text/plain; charset=UTF-8",
                 "hello", StandardCharsets.UTF_8);
         try {
-            assertNull(manager().parse(req), "无匹配解析器的声明类型回落 null，编码段不参与路由");
+            assertNull(manager().parse(req, Carriers.bodyOf(req)), "无匹配解析器的声明类型回落 null，编码段不参与路由");
         } finally {
             Requests.release(req);
         }
@@ -200,7 +220,7 @@ class HttpContentParserManagerTest {
     void missingContentTypeFallsBackToNull() {
         FullHttpRequest req = Requests.get("/x");
         try {
-            assertNull(manager().parse(req), "无 Content-Type 头时回落 null");
+            assertNull(manager().parse(req, Carriers.bodyOf(req)), "无 Content-Type 头时回落 null");
         } finally {
             Requests.release(req);
         }
@@ -211,7 +231,7 @@ class HttpContentParserManagerTest {
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "APPLICATION/JSON",
                 "{\"a\":1}", StandardCharsets.UTF_8);
         try {
-            assertInstanceOf(String.class, manager().parse(req));
+            assertInstanceOf(String.class, manager().parse(req, Carriers.bodyOf(req)));
         } finally {
             Requests.release(req);
         }
@@ -225,7 +245,7 @@ class HttpContentParserManagerTest {
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "APPLICATION/XML",
                 "<a/>", StandardCharsets.UTF_8);
         try {
-            assertInstanceOf(MarkerContent.class, manager.parse(req),
+            assertInstanceOf(MarkerContent.class, manager.parse(req, Carriers.bodyOf(req)),
                     "注册键与请求头均按转小写归一后匹配");
         } finally {
             Requests.release(req);
@@ -241,7 +261,7 @@ class HttpContentParserManagerTest {
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
                 "<a/>", StandardCharsets.UTF_8);
         try {
-            manager.parse(req);
+            manager.parse(req, Carriers.bodyOf(req));
             assertEquals(Charset.forName("GBK"), parser.seenCharset,
                     "管理器把装配期缺省字符集透传给自定义解析器");
             assertSame(resourceProvider, parser.seenProvider,
@@ -295,7 +315,7 @@ class HttpContentParserManagerTest {
         }
 
         @Override
-        public Object parse(FullHttpRequest request, Charset defaultCharset) {
+        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
             return new MarkerContent();
         }
     }
@@ -348,7 +368,7 @@ class HttpContentParserManagerTest {
     void invalidJsonBodyPropagatesParseException() {
         FullHttpRequest req = Requests.postJson("/x", "not-a-json");
         try {
-            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager().parse(req));
+            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager().parse(req, Carriers.bodyOf(req)));
             assertEquals("The request body is not a valid json", ex.getMessage());
         } finally {
             Requests.release(req);
@@ -365,7 +385,7 @@ class HttpContentParserManagerTest {
             }
 
             @Override
-            public Object parse(FullHttpRequest request, Charset defaultCharset) {
+            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
                 throw new RequestParseException("custom boom", StatusLine.BAD_REQUEST);
             }
         };
@@ -374,7 +394,7 @@ class HttpContentParserManagerTest {
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
                 "<a/>", StandardCharsets.UTF_8);
         try {
-            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager.parse(req));
+            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager.parse(req, Carriers.bodyOf(req)));
             assertEquals("custom boom", ex.getMessage());
             assertEquals(StatusLine.BAD_REQUEST, ex.getStatus());
         } finally {
@@ -392,7 +412,7 @@ class HttpContentParserManagerTest {
             }
 
             @Override
-            public Object parse(FullHttpRequest request, Charset defaultCharset) {
+            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
                 return new MarkerContent();
             }
         };
@@ -401,7 +421,7 @@ class HttpContentParserManagerTest {
         FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
                 "<a/>", StandardCharsets.UTF_8);
         try {
-            assertInstanceOf(MarkerContent.class, manager.parse(req));
+            assertInstanceOf(MarkerContent.class, manager.parse(req, Carriers.bodyOf(req)));
         } finally {
             Requests.release(req);
         }

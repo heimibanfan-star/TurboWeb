@@ -5,12 +5,13 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultHttpRequest;
-import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
 import top.turboweb.http.connection.SequencedDataChunk;
@@ -23,6 +24,7 @@ import top.turboweb.http.orchestrator.ExceptionHandlerManager;
 import top.turboweb.http.orchestrator.HttpCorsConfig;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
+import top.turboweb.http.orchestrator.parser.HttpBodyConsumer;
 import top.turboweb.http.orchestrator.parser.HttpContentParser;
 import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
@@ -43,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * {@link top.turboweb.http.server.channel.OrchestrationChannelHandler} 的调度行为锚：
  * 只接收封章后的 {@link SequencedRequest}，以封装携带的序列号建立一请求一连接，
- * 聚合载体请求体为整块请求后编排；未封章的裸请求不经编排原样透传，
+ * 请求载体直接交编排器、请求体以分块热流在任务线程内消费；未封章的裸请求不经编排原样透传，
  * 由下游处理器决定。
  * <p>编排器为九组件齐备的真实实例，微任务执行器同步直跑使编排可断言。
  */
@@ -203,10 +205,10 @@ class OrchestrationChannelHandlerTest {
     }
 
     @Test
-    void carrierBodyChunksAreAggregatedAndReferencesReturned() {
+    void carrierBodyChunksAreConsumedInParserAndReferencesReturned() {
         List<HttpContext> contexts = new ArrayList<>();
         List<String> bodies = new ArrayList<>();
-        // 自定义解析器记录聚合后的请求体字节，证实分块在收集期被持有而非借用失效
+        // 自定义解析器在解析调用内取尽请求体字节，证实分块经流交付而非随整块请求给出
         HttpContentParser capturing = new HttpContentParser() {
             @Override
             public Set<ContentType> contentTypes() {
@@ -214,8 +216,8 @@ class OrchestrationChannelHandlerTest {
             }
 
             @Override
-            public Object parse(FullHttpRequest request, Charset defaultCharset) {
-                bodies.add(request.content().toString(StandardCharsets.UTF_8));
+            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
+                bodies.add(new String(HttpBodyConsumer.readAll(body), StandardCharsets.UTF_8));
                 return "parsed";
             }
         };
@@ -235,39 +237,83 @@ class OrchestrationChannelHandlerTest {
 
         channel.writeInbound(new SequencedRequest(1, carrier));
 
-        assertEquals(List.of("hello"), bodies, "订阅前入队的分块合并聚合为完整请求体");
-        assertEquals(1, contexts.size(), "聚合后的整块请求进入编排");
+        assertEquals(List.of("hello"), bodies, "订阅前入队的分块合并为一批交付，解析取尽后拼为完整请求体");
+        assertEquals(1, contexts.size(), "载体直接进入编排，不等请求体收齐");
         assertEquals(0, head.refCnt(), "编排后释放随载体转移的请求头引用");
-        assertEquals(0, first.refCnt(), "聚合出的整块请求引用归还后分块全部释放");
+        assertEquals(0, first.refCnt(), "分块交付完毕即由载体归还引用");
         assertEquals(0, second.refCnt());
         drainOutbound(channel);
     }
 
     @Test
-    void abortedBodyReleasesCollectedChunksAndHead() {
+    void unconsumedBodyIsTerminatedAtOrchestrationEnd() {
+        List<HttpContext> contexts = new ArrayList<>();
+        List<String> bodies = new ArrayList<>();
+        // 解析器只取首批就返回：请求体未收齐也未取尽，剩余部分归编排收尾兜底
+        HttpContentParser partial = new HttpContentParser() {
+            @Override
+            public Set<ContentType> contentTypes() {
+                return Set.of(ContentType.create("text/plain"));
+            }
+
+            @Override
+            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
+                byte[] firstBatch = HttpBodyConsumer.chunks(body).iterator().next();
+                bodies.add(new String(firstBatch, StandardCharsets.UTF_8));
+                return "parsed";
+            }
+        };
+        EmbeddedChannel channel = new EmbeddedChannel(
+                OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts, List.of(partial))).build());
+
+        DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/body");
+        head.headers().set("Content-Type", "text/plain");
+        GateInboundHttpData carrier = new GateInboundHttpData(head, () -> {
+        }, () -> {
+        });
+        ByteBuf first = Unpooled.buffer().writeBytes("hel".getBytes(StandardCharsets.UTF_8));
+        carrier.enqueue(first);
+
+        channel.writeInbound(new SequencedRequest(1, carrier));
+
+        assertEquals(List.of("hel"), bodies, "解析器只消费首批即返回");
+        assertEquals(1, contexts.size(), "请求体未取尽不妨碍编排完成");
+        assertEquals(0, first.refCnt(), "已交付分块由载体归还引用");
+        assertEquals(0, head.refCnt(), "编排收尾归还随载体转移的请求头引用");
+        assertTrue(carrier.isTerminated(), "编排收尾无条件终止请求体流");
+        ByteBuf late = Unpooled.buffer().writeBytes("lo".getBytes(StandardCharsets.UTF_8));
+        carrier.enqueue(late);
+        assertEquals(0, late.refCnt(), "请求体流已终止，迟到分块入队即被就地释放");
+        drainOutbound(channel);
+    }
+
+    @Test
+    void abortedBodyFailsParseAndReturnsReferences() {
         List<HttpContext> contexts = new ArrayList<>();
         EmbeddedChannel channel = new EmbeddedChannel(
                 OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts)).build());
 
         DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/body");
+        head.headers().set("Content-Type", "application/json");
         GateInboundHttpData carrier = new GateInboundHttpData(head, () -> {
         }, () -> {
         });
-        ByteBuf first = Unpooled.buffer().writeBytes("hel".getBytes(StandardCharsets.UTF_8));
-        ByteBuf second = Unpooled.buffer().writeBytes("lo".getBytes(StandardCharsets.UTF_8));
+        ByteBuf first = Unpooled.buffer().writeBytes("{\"a\"".getBytes(StandardCharsets.UTF_8));
+        ByteBuf second = Unpooled.buffer().writeBytes(":1}".getBytes(StandardCharsets.UTF_8));
         carrier.enqueue(first);
         carrier.enqueue(second);
-
-        // 请求体尚未收齐即开始聚合：分块已在收集期被持有
-        channel.writeInbound(new SequencedRequest(1, carrier));
-        // 连接中断使请求体异常终止：收集到的分块引用须一并归还，不得随错误信号丢弃
+        // 连接中断使请求体异常终止：尚未交付的分块引用须一并归还，不得随错误信号丢弃
         carrier.abort(new IllegalStateException("connection is closed"));
 
-        assertTrue(contexts.isEmpty(), "请求体未收齐不进入编排");
-        assertEquals(0, head.refCnt(), "异常终止时释放随载体转移的请求头引用");
-        assertEquals(0, first.refCnt(), "异常终止时归还已收集分块的引用");
+        channel.writeInbound(new SequencedRequest(1, carrier));
+
+        assertTrue(contexts.isEmpty(), "请求体异常终止使解析抛出，中间件链不进入");
+        HttpResponse response = assertInstanceOf(HttpResponse.class, readSequencedOutbound(channel));
+        assertEquals(500, response.status().code(), "解析异常落兜底页");
+        assertEquals(0, head.refCnt(), "异常终止后编排收尾仍归还随载体转移的请求头引用");
+        assertEquals(0, first.refCnt(), "异常终止时归还尚未交付分块的引用");
         assertEquals(0, second.refCnt());
-        channel.finishAndReleaseAll();
+        drainOutbound(channel);
     }
 
     @Test

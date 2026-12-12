@@ -137,7 +137,8 @@ public final class GateInboundHttpData implements StreamInBoundHttpData {
 
     /**
      * 异常终止请求体：释放尚未交付的分块，订阅者以异常收场，
-     * 随后触发终止信号通知入站门恢复读控。仅由 eventLoop 线程调用。
+     * 随后触发终止信号通知入站门恢复读控。入站门在 eventLoop 线程调用，编排收尾可在任务线程调用；
+     * 本方法持锁并以终止状态守卫幂等，跨线程调用安全。
      *
      * @param cause 终止原因
      */

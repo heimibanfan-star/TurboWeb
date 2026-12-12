@@ -1,6 +1,7 @@
 package top.turboweb.http.orchestrator;
 
 import io.netty.handler.codec.http.*;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
@@ -22,6 +23,7 @@ import top.turboweb.http.core.message.StatusLine;
 import top.turboweb.http.orchestrator.writer.MessageWriteHandler;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.server.ResourceNames;
+import top.turboweb.http.server.inbound.StreamInBoundHttpData;
 import top.turboweb.http.core.message.HttpRequestMessage;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.RequestLine;
@@ -54,13 +56,17 @@ import java.util.Objects;
  * {@link #doOrchestrate} 在任务线程内执行完整编排——OPTIONS 预检（携带
  * Access-Control-Request-Method）不进中间件链、直接以空正文 200 携带 CORS 响应头应答；
  * 其余请求（含非预检 OPTIONS）先转化为上下文的消息、
- * 按内容类型解析请求体得到内容对象，随后执行中间件链并经结果转化链产出响应消息，
+ * 按内容类型把请求体分块流交给解析器产出内容对象，随后执行中间件链并经结果转化链产出响应消息，
  * 过程中抛出的异常交由异常处理器管理器产出处理结果后转化，响应消息统一经
- * {@link HttpCorsHandler} 写入 CORS 头后写出。两个入口都在使用前自行持有请求引用、用完归还自己持有的那一份，
+ * {@link HttpCorsHandler} 写入 CORS 头后写出。
+ * 请求以流式载体传入：请求头随载体给出，请求体以分块热流交付，解析在任务线程内阻塞消费。
+ * 两个入口都在使用前自行持有请求头引用、用完归还自己持有的那一份，
  * 不触碰调用方的引用：经 {@link #orchestrate} 提交时先 retain 自持，再由微任务执行器的
  * 收尾回调在每次提交的收尾处统一归还——任务执行完毕与任务未受理两种收尾
  * 必然触发且仅触发一次，未受理路径在回调内先写出 429 再归还；直接调用
  * {@link #doOrchestrate} 时同理，在响应写出后的收尾处归还自持引用。
+ * 两路收尾同时无条件终止载体的请求体流：预检、HEAD、类型未命中、解析或装配中途失败
+ * 都可能留下未被消费的分块，终止使其就地释放并让入站门恢复读控，已收齐的流终止为空操作。
  * 请求方法、URI 与来源头在流程入口快照，链执行后写 CORS 头与请求日志只读快照。
  * 写出回调在写出正常结束时以 DEBUG 级打印请求日志（方法、URI、耗时、写出成败），
  * 展示与否由日志级别控制，响应被忽略的长生命周期写出不记录。
@@ -71,6 +77,11 @@ public class RequestOrchestrator {
 
     /** 请求日志记录器，走 netty 标准日志通道，DEBUG 级输出。 */
     private static final InternalLogger log = InternalLoggerFactory.getInstance(RequestOrchestrator.class);
+    /**
+     * 请求体兜底终止原因：收尾无条件终止载体时传入，未被消费的分块以此原因丢弃。
+     * 共享哨兵实例，只作原因标识用，不承载堆栈与附加信息，任何路径都不改写它。
+     */
+    private static final Throwable BODY_DISCARDED = new IllegalStateException("request body is discarded");
     /** 中间件链链头，请求处理流程的入口组件。 */
     private final Middleware middleware;
     /** 微任务执行器，承载请求任务的调度与限流。 */
@@ -119,42 +130,45 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 编排请求入口：使用前先自行持有请求引用，再取起始时刻把请求提交到微任务执行器，
+     * 编排请求入口：使用前先自行持有请求头引用，再取起始时刻把请求提交到微任务执行器，
      * 获取资源后在任务线程内执行 {@link #doOrchestrate}；任务未受理时（资源耗尽且不允许
      * 排队、排队等待放弃或线程未能启动）不经中间件链与 CORS 处理，直接写出 HTTP 429 响应。
      * 正常与未受理两路写出均可监听时挂接完成回调打印 DEBUG 级请求日志，
      * 耗时自本入口起始时刻起算、含任务提交前的排队等待。
-     * 请求引用由本入口 retain 自持：任务执行完毕与任务未受理两种收尾
-     * 均由收尾回调统一归还这一份，未受理路径先写出 429 再归还；调用方的引用不受影响，
-     * 由调用方自行归还。会话缺失则在本入口归还自持引用后提交前拒收。
-     * 收尾回调的必然执行使提交入口无需自行兜底归还。
+     * 请求头引用由本入口 retain 自持：任务执行完毕与任务未受理两种收尾
+     * 均由收尾回调统一归还这一份并终止载体的请求体流，未受理路径先写出 429 再收尾；
+     * 调用方的引用不受影响，由调用方自行归还。会话缺失则在本入口终止载体、
+     * 归还自持引用后提交前拒收。收尾回调的必然执行使提交入口无需自行兜底归还。
      *
-     * @param request        完整的 HTTP 请求，不能为 null
+     * @param carrier        流式请求载体，不能为 null；请求头随载体给出，请求体以分块热流交付
      * @param connectSession 当前连接会话，不能为 null，响应经其通道写出
      * @throws NullPointerException 任一参数为 null
      */
-    public void orchestrate(FullHttpRequest request, HttpConnection connectSession) {
-        Objects.requireNonNull(request, "request must not be null");
-        // 使用前自行持有引用：入站处理器在本次调用返回后即归还自己的引用
-        request.retain();
+    public void orchestrate(StreamInBoundHttpData carrier, HttpConnection connectSession) {
+        Objects.requireNonNull(carrier, "carrier must not be null");
+        HttpRequest head = carrier.request();
+        // 使用前自行持有引用：入站处理器在本次调用返回后即归还随载体转移的那一份
+        ReferenceCountUtil.retain(head);
         if (connectSession == null) {
-            // 会话缺失属系统装配问题，提交前拒收：先归还本入口自持的引用再抛出
-            request.release();
+            // 会话缺失属系统装配问题，提交前拒收：先终止载体并归还本入口自持的引用再抛出
+            carrier.abort(BODY_DISCARDED);
+            ReferenceCountUtil.release(head);
             throw new NullPointerException("connect session must not be null");
         }
         long startTime = System.nanoTime();
         microTaskExecutor.submit(
-                () -> doOrchestrate(request, connectSession, startTime),
+                () -> doOrchestrate(carrier, connectSession, startTime),
                 signal -> {
                     try {
                         if (signal.finallyType() == MicroTaskExecutor.FinallyType.NOT_ACCEPT) {
-                            writeMessage(request.method().name(), request.uri(),
-                                    HttpMethod.HEAD == request.method(), startTime,
+                            writeMessage(head.method().name(), head.uri(),
+                                    HttpMethod.HEAD == head.method(), startTime,
                                     connectSession, toManyRequestsResponse());
                         }
                     } finally {
-                        // 执行完毕与未受理两路收尾统一归还本入口自持的引用
-                        request.release();
+                        // 执行完毕与未受理两路收尾统一终止请求体流并归还本入口自持的请求头引用
+                        carrier.abort(BODY_DISCARDED);
+                        ReferenceCountUtil.release(head);
                     }
                 });
     }
@@ -167,44 +181,49 @@ public class RequestOrchestrator {
      * 链执行或转化过程中抛出的异常交由 {@link ExceptionHandlerManager#handle(Throwable)}
      * 产出处理结果后再转化；正常与异常响应消息统一交 {@link HttpCorsHandler} 写入
      * CORS 头后交 {@link ResponseMessageWriter#write} 写出；CORS 头装配失败由处理器
-     * 降级为不写头，不阻断写出。请求引用由本入口使用前 retain 自持、
+     * 降级为不写头，不阻断写出。请求头引用由本入口使用前 retain 自持、
      * 链执行期间保持有效，在响应写出后的收尾处统一归还这一份，预检、正常与异常路径
-     * 共用同一归还点；调用方的引用不受影响，由调用方自行归还。请求方法、URI 与来源头
+     * 共用同一归还点；调用方的引用不受影响，由调用方自行归还。收尾同时无条件终止
+     * 载体的请求体流，未被消费的分块就地释放。请求方法、URI 与来源头
      * 在流程入口快照，链执行后写 CORS 头与请求日志只读快照。
      * 写出回调在写出正常结束时以 DEBUG 级打印请求日志（方法、URI、自起点耗时、写出成败），
      * 展示与否由日志级别控制，响应被忽略的长生命周期写出不记录。
      *
-     * @param request        完整的 HTTP 请求
+     * @param carrier        流式请求载体，请求头随载体给出，请求体以分块热流交付
      * @param connectSession 当前连接会话，响应经其通道写出
      */
-    public void doOrchestrate(FullHttpRequest request, HttpConnection connectSession) {
+    public void doOrchestrate(StreamInBoundHttpData carrier, HttpConnection connectSession) {
+        Objects.requireNonNull(carrier, "carrier must not be null");
+        HttpRequest head = carrier.request();
         // 使用前自行持有引用，收尾只归还这一份，调用方的引用不受影响
-        request.retain();
+        ReferenceCountUtil.retain(head);
         try {
-            doOrchestrate(request, connectSession, System.nanoTime());
+            doOrchestrate(carrier, connectSession, System.nanoTime());
         } finally {
-            request.release();
+            carrier.abort(BODY_DISCARDED);
+            ReferenceCountUtil.release(head);
         }
     }
 
     /**
      * 编排流程实体，起点时刻由调用方给定（{@link #orchestrate} 传入提交前取的时刻，
      * 使直调与经调度提交两路的耗时口径一致）。
-     * 请求对象在流程执行期间保持有效，引用由调用方负责持有与归还：经 {@link #orchestrate}
+     * 请求头在流程执行期间保持有效，引用由调用方负责持有与归还：经 {@link #orchestrate}
      * 提交时由微任务执行器的收尾回调归还自持引用，直接调用时由公开重载归还自持引用；
-     * 本方法不 retain、不释放请求。
+     * 请求体流的终止同样归调用方收尾，本方法不 retain、不释放请求头、不终止载体。
      *
-     * @param request        完整的 HTTP 请求
+     * @param carrier        流式请求载体
      * @param connectSession 当前连接会话
      * @param startTime      请求起始时刻（纳秒），请求日志耗时起算点
      */
-    private void doOrchestrate(FullHttpRequest request, HttpConnection connectSession, long startTime) {
+    private void doOrchestrate(StreamInBoundHttpData carrier, HttpConnection connectSession, long startTime) {
+        HttpRequest head = carrier.request();
         // 请求行、来源头与预检请求头在流程入口快照：链执行后写 CORS 头与请求日志只读快照
-        String method = request.method().name();
-        String uri = request.uri();
-        String origin = request.headers().get(HeaderNames.ORIGIN);
-        String requestedMethod = request.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_METHOD);
-        String requestedHeaders = request.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_HEADERS);
+        String method = head.method().name();
+        String uri = head.uri();
+        String origin = head.headers().get(HeaderNames.ORIGIN);
+        String requestedMethod = head.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_METHOD);
+        String requestedHeaders = head.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_HEADERS);
         HttpResponseMessage<?> message;
         // 仅 Fetch 定义的预检（OPTIONS 且带 Access-Control-Request-Method）由框架直接应答：
         // 客户端发出的预检不携带凭证，进链交由鉴权中间件判定会一律拒绝、使跨域请求全面失效
@@ -212,14 +231,14 @@ public class RequestOrchestrator {
             message = optionsResponse();
         } else {
             try {
-                message = startMiddleware(request, connectSession);
+                message = startMiddleware(carrier, connectSession);
             } catch (Throwable throwable) {
                 HttpResult handled = exceptionHandlerManager.handle(throwable);
                 message = resultToMessageHandler.convert(handled, defaultCharset);
             }
         }
         corsHandler.handle(method, origin, requestedMethod, requestedHeaders, message);
-        writeMessage(method, uri, HttpMethod.HEAD == request.method(), startTime, connectSession, message);
+        writeMessage(method, uri, HttpMethod.HEAD == head.method(), startTime, connectSession, message);
     }
 
     /**
@@ -253,7 +272,7 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 从请求装配消息：构造期快照请求行（含按缺省字符集解码查询参数的请求目标）、
+     * 从请求头装配消息：构造期快照请求行（含按缺省字符集解码查询参数的请求目标）、
      * 把请求头集合拷贝为消息自有的可写存储，请求体内容由装配方解析产出后带入；
      * 装配返回后消息与请求头集合不再联动。
      *
@@ -263,17 +282,17 @@ public class RequestOrchestrator {
      * 内容为 {@code null} 装配无体消息 {@link VoidRequestMessage}，
      * 其余内容（自定义解析器产出等）装配泛型请求消息。</p>
      *
-     * @param request      请求对象，不能为空
+     * @param head         请求头，不能为空
      * @param content      请求体内容，无请求体或未命中解析器时为 {@code null}
      * @param queryCharset 查询参数解码的缺省字符集，不能为空
      * @return 请求消息
-     * @throws NullPointerException     当 {@code request} 或 {@code queryCharset} 为 {@code null} 时抛出
+     * @throws NullPointerException     当 {@code head} 或 {@code queryCharset} 为 {@code null} 时抛出
      * @throws IllegalArgumentException 请求行的方法字面量不在标准方法范围内时抛出
      */
-    public static HttpRequestMessage<?> assembleMessage(FullHttpRequest request, Object content, Charset queryCharset) {
-        Objects.requireNonNull(request, "request can not be null");
-        RequestLine requestLine = new RequestLine(HttpRequestMethod.valueOf(request.method().name()),
-                new RequestTarget(request.uri(), queryCharset));
+    public static HttpRequestMessage<?> assembleMessage(HttpRequest head, Object content, Charset queryCharset) {
+        Objects.requireNonNull(head, "head can not be null");
+        RequestLine requestLine = new RequestLine(HttpRequestMethod.valueOf(head.method().name()),
+                new RequestTarget(head.uri(), queryCharset));
         HttpRequestMessage<?> message;
         switch (content) {
             case String jsonString -> message = new JsonRequestMessage(requestLine, jsonString);
@@ -281,7 +300,7 @@ public class RequestOrchestrator {
             case null -> message = new VoidRequestMessage(requestLine);
             default -> message = new HttpRequestMessage<>(requestLine, content);
         }
-        for (Map.Entry<String, String> entry : request.headers()) {
+        for (Map.Entry<String, String> entry : head.headers()) {
             message.headers().add(entry.getKey(), entry.getValue());
         }
         return message;
@@ -293,33 +312,33 @@ public class RequestOrchestrator {
      * 互斥由管理器在作用域内收口，作用域退出时自动释放；无共享状态的管理器实现
      * 直接透传执行回调。
      *
-     * @param request        请求对象，由提交入口统一释放，本方法内不归还
+     * @param carrier        流式请求载体，请求头引用由提交入口统一归还，本方法内不归还
      * @param connectSession 当前连接会话
      * @return 链结果经转化与善后产出的响应消息，不为 null
      */
-    private HttpResponseMessage<?> startMiddleware(FullHttpRequest request, HttpConnection connectSession) {
+    private HttpResponseMessage<?> startMiddleware(StreamInBoundHttpData carrier, HttpConnection connectSession) {
         SessionManager sessionManager = sessionManagerHolder.getSessionManager();
         return sessionManager.sessionSafeScope(manager ->
-                executeMiddleware(request, connectSession, manager));
+                executeMiddleware(carrier, connectSession, manager));
     }
 
     /**
      * 在会话安全作用域内执行中间件链：上下文装配就绪后调用链头，链结果经结果转化链
      * 转化为响应消息；随后回写 Cookie，会话新建或路径变更时设置 JSESSIONID 的
-     * Set-Cookie 头。请求对象在链执行期间保持有效，由提交入口统一释放，
-     * 本方法不归还请求。
+     * Set-Cookie 头。请求头在链执行期间保持有效，由提交入口统一归还，
+     * 本方法不归还请求头。
      * <p>内容资源的关闭与会话续期在方法退出时无条件执行：链执行与善后的任何异常
      * 都不会使内容逃过关闭。装配阶段失败的资源收口由 {@link #assembleContext}
      * 就地完成。资源释放是创建方（本编排器）的职责，请求上下文不承载释放入口。</p>
      *
-     * @param request        请求对象，不能为 null；其释放归提交入口，本方法不归还
+     * @param carrier        流式请求载体，不能为 null；请求头引用归提交入口，本方法不归还
      * @param connectSession 当前连接会话
      * @param sessionManager 会话管理器
      * @return 链结果经转化与善后产出的响应消息，不为 null
      */
-    private HttpResponseMessage<?> executeMiddleware(FullHttpRequest request, HttpConnection connectSession,
+    private HttpResponseMessage<?> executeMiddleware(StreamInBoundHttpData carrier, HttpConnection connectSession,
                                                      SessionManager sessionManager) {
-        HttpContext context = assembleContext(request, connectSession, sessionManager);
+        HttpContext context = assembleContext(carrier, connectSession, sessionManager);
         HttpSession httpSession = context.httpSession();
         // 会话标识在链执行前快照：链内可能改写 Cookie，善后比对以装配期取值为准
         String originSessionId = context.cookies().getCookie(SessionCookieNames.JSESSIONID);
@@ -350,33 +369,35 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 装配请求上下文：初始化 Cookie 集合并读取会话标识，按内容类型解析请求体得到内容对象，
-     * 再连同请求装配为请求消息（请求方式、请求头、请求地址与请求体内容），
+     * 装配请求上下文：初始化 Cookie 集合并读取会话标识，按内容类型把请求体分块流交给解析器
+     * 产出内容对象，再连同请求头装配为请求消息（请求方式、请求头、请求地址与请求体内容），
      * 以装配产物初始化会话，连同连接会话与缺省编码装配为请求上下文。
      * <p>HEAD 请求无请求体，内容侧以未声明类型的未知内容承载，不走解析器；
      * 请求体无效（内容类型命中解析器而体解析失败）时异常在装配阶段抛出，
      * 与链内异常同径交由异常处理器处置。</p>
      * <p>装配中途失败时内容资源就地关闭，已初始化的会话同步续期收尾，异常原样外抛；
-     * 装配成功后内容与会话的收尾归调用方。</p>
+     * 装配成功后内容与会话的收尾归调用方。请求体流未在本方法内消费完时，
+     * 其终止归提交入口的收尾兜底。</p>
      *
-     * @param request        请求对象，不能为 null；其释放归提交入口，本方法不归还
+     * @param carrier        流式请求载体，不能为 null；请求头引用归提交入口，本方法不归还
      * @param connectSession 当前连接会话
      * @param sessionManager 会话管理器
      * @return 装配就绪的请求上下文，不为 null
      */
-    private HttpContext assembleContext(FullHttpRequest request, HttpConnection connectSession,
+    private HttpContext assembleContext(StreamInBoundHttpData carrier, HttpConnection connectSession,
                                         SessionManager sessionManager) {
+        HttpRequest head = carrier.request();
         // 初始化Cookie
-        HttpCookies cookies = new DefaultHttpCookies(request.headers());
+        HttpCookies cookies = new DefaultHttpCookies(head.headers());
         String originSessionId = cookies.getCookie(SessionCookieNames.JSESSIONID);
-        // 请求对象在编排器内转化为上下文的对外契约：请求体内容先就位，再连同请求装配为请求消息；
+        // 请求在编排器内转化为上下文的对外契约：请求体内容先就位，再连同请求头装配为请求消息；
         // HEAD 请求不携带请求体，内容留 null 装配为无体消息
-        Object content = HttpMethod.HEAD == request.method()
+        Object content = HttpMethod.HEAD == head.method()
                 ? null
-                : contentParserManager.parse(request);
+                : contentParserManager.parse(head, carrier.receiveBody());
         HttpSession httpSession = null;
         try {
-            HttpRequestMessage<?> message = assembleMessage(request, content, defaultCharset);
+            HttpRequestMessage<?> message = assembleMessage(head, content, defaultCharset);
             // 初始化session
             httpSession = new DefaultHttpSession(sessionManager, originSessionId);
             // 创建HttpContext对象

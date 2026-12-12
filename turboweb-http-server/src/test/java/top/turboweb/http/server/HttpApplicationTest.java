@@ -1,13 +1,15 @@
 package top.turboweb.http.server;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultHttpRequest;
-import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import top.turboweb.concurrent.thread.BoundedMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
@@ -765,7 +767,7 @@ class HttpApplicationTest {
         }
 
         @Override
-        public Object parse(FullHttpRequest request, Charset defaultCharset) {
+        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
             throw new AssertionError("marker parser must not be invoked during assembly");
         }
     }

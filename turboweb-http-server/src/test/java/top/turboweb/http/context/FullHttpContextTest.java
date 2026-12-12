@@ -13,6 +13,7 @@ import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.session.DefaultHttpSession;
 import top.turboweb.http.session.HttpSession;
 import top.turboweb.http.session.MemorySessionManager;
+import top.turboweb.http.testkit.Carriers;
 import top.turboweb.http.testkit.Contexts;
 import top.turboweb.http.testkit.Requests;
 
@@ -261,7 +262,8 @@ class FullHttpContextTest {
         FullHttpRequest req = Requests.raw(io.netty.handler.codec.http.HttpMethod.POST, "/json",
                 "application/json", "{\"name\":\"café\"}", charset);
         try {
-            assertEquals("{\"name\":\"café\"}", new JsonContentParser().parse(req, charset));
+            assertEquals("{\"name\":\"café\"}",
+                    new JsonContentParser().parse(req, Carriers.bodyOf(req), charset));
         } finally {
             Requests.release(req);
         }

@@ -1,6 +1,8 @@
 package top.turboweb.http.orchestrator.parser;
 
-import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.buffer.ByteBuf;
+import io.netty.handler.codec.http.HttpRequest;
+import reactor.core.publisher.Flux;
 import top.turboweb.http.core.ContentType;
 import top.turboweb.server.application.ResourceProvider;
 
@@ -97,29 +99,31 @@ public class HttpContentParserManager {
     }
 
     /**
-     * 按请求头声明的内容类型解析请求体。
+     * 按请求头声明的内容类型把请求体路由给命中的解析器。
      *
-     * @param request 待解析的请求对象，不能为空
+     * @param head 请求头，不能为空；路由只看请求头声明的类型
+     * @param body 请求体分块流，不能为空；原样透传给命中的解析器，未命中时不消费
      * @return 命中的解析器产出的内容对象，不为 {@code null}；
      *         无匹配类型或请求头未声明类型时返回 {@code null}
-     * @throws NullPointerException  当 {@code request} 为 {@code null} 时抛出
+     * @throws NullPointerException  当 {@code head} 或 {@code body} 为 {@code null} 时抛出
      * @throws top.turboweb.http.exception.RequestParseException 命中解析器后请求体无效时由解析器抛出，原样传播
      */
-    public Object parse(FullHttpRequest request) {
-        Objects.requireNonNull(request, "request can not be null");
-        String mimeType = HttpRequestHelper.getContentType(request);
+    public Object parse(HttpRequest head, Flux<ByteBuf> body) {
+        Objects.requireNonNull(head, "head can not be null");
+        Objects.requireNonNull(body, "body can not be null");
+        String mimeType = HttpRequestHelper.getContentType(head);
         if (mimeType == null) {
             return null;
         }
         String key = normalize(mimeType);
         for (HttpContentParser parser : builtinParsers) {
             if (supports(parser, key)) {
-                return parser.parse(request, defaultCharset);
+                return parser.parse(head, body, defaultCharset);
             }
         }
         HttpContentParser custom = customParsers.get(key);
         if (custom != null) {
-            return custom.parse(request, defaultCharset);
+            return custom.parse(head, body, defaultCharset);
         }
         return null;
     }

@@ -1,8 +1,11 @@
 package top.turboweb.http.orchestrator;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.*;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor.FinallyType;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
@@ -23,8 +26,10 @@ import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.orchestrator.writer.WriteHandlerSubscribe;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.server.ResourceNames;
+import top.turboweb.http.server.inbound.GateInboundHttpData;
 import top.turboweb.http.session.BackHoleSessionManager;
 import top.turboweb.http.session.SessionManager;
+import top.turboweb.http.testkit.Carriers;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.testkit.Stubs;
 import top.turboweb.serializer.JacksonJsonSerializer;
@@ -335,9 +340,10 @@ class RequestOrchestratorTest {
         SequencedHttpConnection session = new SequencedHttpConnection(channel, 1);
 
         NullPointerException e1 = assertThrows(NullPointerException.class, () -> orchestrator.orchestrate(null, session));
-        assertEquals("request must not be null", e1.getMessage());
+        assertEquals("carrier must not be null", e1.getMessage());
         FullHttpRequest submissionRequest = requestWith(HttpMethod.GET, null);
-        NullPointerException e2 = assertThrows(NullPointerException.class, () -> orchestrator.orchestrate(submissionRequest, null));
+        NullPointerException e2 = assertThrows(NullPointerException.class,
+                () -> orchestrator.orchestrate(Carriers.of(submissionRequest), null));
         assertEquals("connect session must not be null", e2.getMessage());
         assertEquals(1, submissionRequest.refCnt(), "会话缺失时只归还编排器自持的引用，调用方引用不受影响");
         submissionRequest.release();
@@ -353,7 +359,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, "https://a.com");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertTrue(chain.invoked().get(), "普通请求进入中间件链");
         HttpResponse head = readHead(channel);
@@ -384,7 +390,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, "https://a.com");
 
-        assertDoesNotThrow(() -> orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1)),
+        assertDoesNotThrow(() -> orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1)),
                 "CORS 头装配失败不得逃出编排流程");
 
         assertTrue(handler.wasWritten(), "CORS 装配失败只降级，写出流程照常进入写出处理器");
@@ -412,7 +418,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpResponse head = readHead(channel);
         assertEquals("text/html;charset=GBK", head.headers().get("Content-Type"),
@@ -445,7 +451,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertEquals(List.of("enter", "chain", "exit"), events,
                 "编排器把链执行整体放入会话管理器的安全作用域，链结果产出后作用域退出");
@@ -462,7 +468,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertEquals(List.of("enter", "exit"), events,
                 "链抛出异常时作用域同样先退出再进入异常处理路径，兜底页不泄漏读锁");
@@ -480,7 +486,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = preflightRequest("https://a.com", "GET", null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertTrue(events.isEmpty(), "OPTIONS 预检不进 startMiddleware，不进入安全作用域");
         request.release();
@@ -494,7 +500,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = preflightRequest("https://a.com", "GET", "X-Token");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertFalse(chain.invoked().get(), "OPTIONS 预检不进中间件链");
         HttpResponse head = readHead(channel);
@@ -516,7 +522,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertTrue(chain.invoked().get(), "非预检 OPTIONS 与其他请求同径进中间件链");
         HttpResponse head = readHead(channel);
@@ -535,7 +541,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpResponse head = readHead(channel);
         assertEquals("https://a.com", head.headers().get("Access-Control-Allow-Origin"),
@@ -556,7 +562,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.OPTIONS, null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertTrue(chain.invoked().get(), "无 Origin 的 OPTIONS 同样进链");
         HttpResponse head = readHead(channel);
@@ -573,7 +579,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.OPTIONS, "https://a.com");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpResponse head = readHead(channel);
         assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, head.getStatus(),
@@ -593,7 +599,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, "https://a.com");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpResponse head = readHead(channel);
         assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, head.getStatus(), "无注册处理器的异常落 500 兜底");
@@ -614,7 +620,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertEquals(HttpResponseStatus.NOT_FOUND, readHead(channel).getStatus(), "路由未匹配异常落 404 页");
         String body = new String(readBody(channel), StandardCharsets.UTF_8);
@@ -633,7 +639,7 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertEquals(HttpResponseStatus.OK, readHead(channel).getStatus(), "处理器返回值经结果转化链正常产出");
         assertEquals("handled:boom", new String(readBody(channel), StandardCharsets.UTF_8), "透传处理器返回值");
@@ -666,7 +672,7 @@ class RequestOrchestratorTest {
             EmbeddedChannel channel = new EmbeddedChannel();
             FullHttpRequest request = requestWith(HttpMethod.GET, "https://a.com");
 
-            orchestrator.orchestrate(request, new SequencedHttpConnection(channel, 1));
+            orchestrator.orchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
             assertFalse(chain.invoked().get(), "拒绝分支不进中间件链");
             HttpResponse head = readHead(channel);
@@ -735,7 +741,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = builderWith(chain).build();
         FullHttpRequest request = Requests.postJson("/submit", "{\"name\":\"alice\"}");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpContext context = chain.captured();
         assertNotNull(context, "链进入时上下文已装配");
@@ -754,7 +760,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = builderWith(chain).build();
         FullHttpRequest request = Requests.head("/x");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpRequestMessage<?> message = chain.captured().message();
         assertInstanceOf(VoidRequestMessage.class, message, "HEAD 不进内容解析器，无请求体装配为无体消息");
@@ -770,7 +776,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = builderWith(chain).build();
         FullHttpRequest request = Requests.postJson("/submit", "not a json");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertNull(chain.captured(), "请求体解析失败发生在装配上下文时，链不进入");
         assertEquals(HttpResponseStatus.BAD_REQUEST, readHead(channel).getStatus(),
@@ -789,7 +795,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = builderWith(chain, parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "text/csv", "a,b", StandardCharsets.UTF_8);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertSame(MarkedContentParser.MARKER, chain.captured().message().content(),
                 "注入的管理器所持有的自定义解析器按类型分派，其产出进上下文");
@@ -816,7 +822,7 @@ class RequestOrchestratorTest {
         };
         RequestOrchestrator orchestrator = builderWith(chain).build();
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertEquals(2, refCntAtChain.get(), "链执行期间调用方引用与编排器自持引用均未被归还");
         assertEquals("alice", nameAtChain.get(), "请求体内容经消息可读");
@@ -841,7 +847,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = builderWith(chain).build();
         FullHttpRequest request = requestWith(HttpMethod.GET, "/direct");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         HttpResponse head = readHead(channel);
         assertEquals(HttpResponseStatus.CREATED, head.getStatus(), "消息的状态行原样写出");
@@ -859,7 +865,7 @@ class RequestOrchestratorTest {
                 new ThrowingMiddleware(new IllegalStateException("boom")), new ExceptionHandlerManager(Set.of()));
         ReleaseAwareRequest request = new ReleaseAwareRequest(HttpMethod.GET, "/guard", "https://a.com");
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertEquals(1, request.refCnt(), "响应写出后编排器归还自持引用，调用方引用仍在");
         request.release();
@@ -871,16 +877,21 @@ class RequestOrchestratorTest {
     }
 
     @Test
-    void missingConnectSessionReleasesOwnReferenceBeforeThrowing() {
-        // 入口校验的钉：会话缺失在提交前拒收，不进入虚拟线程；编排入口先归还自持引用再抛出
+    void missingConnectSessionTerminatesBodyAndReleasesOwnReferenceBeforeThrowing() {
+        // 入口校验的钉：会话缺失在提交前拒收，不进入虚拟线程；
+        // 编排入口先终止载体、再归还自持引用，最后抛出
         RequestOrchestrator orchestrator = flowOrchestrator(new NoopMiddleware(),
                 new ExceptionHandlerManager(Set.of()), new ThrowingVirtualThreadMicroTaskExecutor());
-        FullHttpRequest request = requestWith(HttpMethod.GET, null);
+        FullHttpRequest request = requestWith(HttpMethod.POST, null);
+        BodyProbe probe = new BodyProbe(request);
 
         NullPointerException failure = assertThrows(NullPointerException.class,
-                () -> orchestrator.orchestrate(request, null));
+                () -> orchestrator.orchestrate(probe.carrier, null));
 
         assertEquals("connect session must not be null", failure.getMessage(), "提交前拒收而非提交失败");
+        assertTrue(probe.carrier.isTerminated(), "提交前拒收同样终止请求体流");
+        assertEquals(0, probe.chunk.refCnt(), "未消费分块由终止就地释放");
+        assertEquals(1, probe.terminations.get(), "提前终止发一次终止信号");
         assertEquals(1, request.refCnt(), "会话缺失时只归还编排器自持的引用，调用方引用不受影响");
         request.release();
     }
@@ -894,7 +905,7 @@ class RequestOrchestratorTest {
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> orchestrator.orchestrate(request, new SequencedHttpConnection(channel, 1)));
+                () -> orchestrator.orchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1)));
 
         assertEquals("thread start failed", failure.getMessage(), "提交失败原样抛出");
         assertEquals(HttpResponseStatus.TOO_MANY_REQUESTS, readHead(channel).getStatus(),
@@ -915,7 +926,7 @@ class RequestOrchestratorTest {
         RequestOrchestrator orchestrator = builderWith(chain, parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertTrue(probe.closed, "持有资源的内容由编排器在请求收尾关闭");
         request.release();
@@ -933,12 +944,178 @@ class RequestOrchestratorTest {
                 new ThrowingMiddleware(new IllegalStateException("boom")), parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
 
-        orchestrator.doOrchestrate(request, new SequencedHttpConnection(channel, 1));
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
         assertTrue(probe.closed, "链内异常时内容仍在编排器异常边界内关闭");
         assertEquals(1, request.refCnt(), "请求的调用方引用仍在");
         request.release();
         assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(), "链内异常落兜底页");
+        drainOutbound(channel);
+    }
+
+    @Test
+    void closeableContentClosedWhenMessageAssemblyFails() {
+        // 装配边界的钉：内容产出后请求消息装配失败，内容仍由装配方法就地关闭，不随异常逃逸；
+        // 失败点在会话初始化之前，会话收尾分支不进入
+        EmbeddedChannel channel = new EmbeddedChannel();
+        ClosableProbeContent probe = new ClosableProbeContent();
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(new FixedContentParser(probe)), emptyResourceProvider());
+        RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager).build();
+        // 非标准请求方式使请求行装配抛出：内容已产出，会话尚未初始化
+        FullHttpRequest request = Requests.raw(new HttpMethod("FROBNICATE"), "/x", "x-test/probe",
+                "body", StandardCharsets.UTF_8);
+
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
+
+        assertTrue(probe.closed, "装配中途失败时内容仍由装配方法就地关闭");
+        assertEquals(1, request.refCnt(), "装配失败不改变请求引用归还时机");
+        request.release();
+        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
+                "装配异常与链内异常同径落兜底页");
+        drainOutbound(channel);
+    }
+
+    // ---------- 请求体收尾兜底：各退出路径都终止载体的请求体流 ----------
+
+    /**
+     * 请求体兜底探针：载体取真实入站门实现，读信号留空操作、终止信号记次数，
+     * 并入队一个尚未消费的分块，供观察收尾是否归还其引用并恢复读控。
+     */
+    private static final class BodyProbe {
+        private final GateInboundHttpData carrier;
+        private final ByteBuf chunk;
+        private final AtomicInteger terminations = new AtomicInteger();
+
+        private BodyProbe(FullHttpRequest request) {
+            this.carrier = new GateInboundHttpData(request, () -> {
+            }, terminations::incrementAndGet);
+            this.chunk = Unpooled.buffer().writeBytes("body".getBytes(StandardCharsets.UTF_8));
+            carrier.enqueue(chunk);
+        }
+    }
+
+    @Test
+    void headRequestTerminatesUnconsumedBody() {
+        // HEAD 不解析请求体：随载体到达的分块无人消费，收尾须终止流并归还引用
+        EmbeddedChannel channel = new EmbeddedChannel();
+        RequestOrchestrator orchestrator = builderWith(new ContextCapturingMiddleware()).build();
+        FullHttpRequest request = Requests.head("/x");
+        BodyProbe probe = new BodyProbe(request);
+
+        orchestrator.doOrchestrate(probe.carrier, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(probe.carrier.isTerminated(), "HEAD 路径收尾终止请求体流");
+        assertEquals(0, probe.chunk.refCnt(), "未消费分块由终止就地释放");
+        assertEquals(1, probe.terminations.get(), "提前终止发一次终止信号通知入站门恢复读控");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void preflightTerminatesUnconsumedBody() {
+        // 预检不进链也不解析请求体：收尾兜底同样覆盖该路径
+        EmbeddedChannel channel = new EmbeddedChannel();
+        RequestOrchestrator orchestrator = builderWith(new ContextCapturingMiddleware()).build();
+        FullHttpRequest request = preflightRequest("https://a.com", "GET", null);
+        BodyProbe probe = new BodyProbe(request);
+
+        orchestrator.doOrchestrate(probe.carrier, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(probe.carrier.isTerminated(), "预检路径收尾终止请求体流");
+        assertEquals(0, probe.chunk.refCnt(), "未消费分块由终止就地释放");
+        assertEquals(1, probe.terminations.get(), "提前终止发一次终止信号");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void unmatchedContentTypeTerminatesUnconsumedBody() {
+        // 类型未命中时管理器返回 null 且不订阅请求体：终止归编排收尾，不由管理器承担
+        EmbeddedChannel channel = new EmbeddedChannel();
+        RequestOrchestrator orchestrator = builderWith(new ContextCapturingMiddleware()).build();
+        FullHttpRequest request = Requests.raw(HttpMethod.POST, "/x", "text/plain", "body", StandardCharsets.UTF_8);
+        BodyProbe probe = new BodyProbe(request);
+
+        orchestrator.doOrchestrate(probe.carrier, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(probe.carrier.isTerminated(), "类型未命中路径收尾终止请求体流");
+        assertEquals(0, probe.chunk.refCnt(), "未消费分块由终止就地释放");
+        assertEquals(1, probe.terminations.get(), "提前终止发一次终止信号");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void parserFailureTerminatesUnconsumedBody() {
+        // 解析器中途抛出：请求体尚未取尽，异常传播后收尾仍终止流
+        EmbeddedChannel channel = new EmbeddedChannel();
+        HttpContentParser failing = new HttpContentParser() {
+            @Override
+            public Set<ContentType> contentTypes() {
+                return Set.of(ContentType.create("x-test/probe"));
+            }
+
+            @Override
+            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
+                throw new IllegalStateException("parse boom");
+            }
+        };
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(failing), emptyResourceProvider());
+        RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager).build();
+        FullHttpRequest request = Requests.raw(HttpMethod.POST, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
+        BodyProbe probe = new BodyProbe(request);
+
+        orchestrator.doOrchestrate(probe.carrier, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(probe.carrier.isTerminated(), "解析中途失败路径收尾终止请求体流");
+        assertEquals(0, probe.chunk.refCnt(), "未消费分块由终止就地释放");
+        assertEquals(1, probe.terminations.get(), "提前终止发一次终止信号");
+        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(), "解析异常落兜底页");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void rejectedSubmissionTerminatesUnconsumedBody() {
+        // 未受理路径：任务不执行，请求体无人消费，提交入口的收尾须终止流
+        EmbeddedChannel channel = new EmbeddedChannel();
+        RequestOrchestrator orchestrator = flowOrchestrator(new NoopMiddleware(),
+                new ExceptionHandlerManager(Set.of()), new ThrowingVirtualThreadMicroTaskExecutor());
+        FullHttpRequest request = requestWith(HttpMethod.POST, null);
+        BodyProbe probe = new BodyProbe(request);
+
+        assertThrows(IllegalStateException.class,
+                () -> orchestrator.orchestrate(probe.carrier, new SequencedHttpConnection(channel, 1)));
+
+        assertTrue(probe.carrier.isTerminated(), "未受理路径收尾终止请求体流");
+        assertEquals(0, probe.chunk.refCnt(), "未消费分块由终止就地释放");
+        assertEquals(1, probe.terminations.get(), "提前终止发一次终止信号");
+        assertEquals(1, request.refCnt(), "未受理路径只归还编排器自持的请求头引用");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void completedBodyEndsWithoutTerminationSignal() {
+        // 请求体取尽属正常收齐：流正常结束，不发提前终止信号，读控由入站门自行恢复
+        EmbeddedChannel channel = new EmbeddedChannel();
+        RequestOrchestrator orchestrator = builderWith(new ContextCapturingMiddleware()).build();
+        FullHttpRequest request = Requests.postJson("/submit", "{}");
+        AtomicInteger terminations = new AtomicInteger();
+        GateInboundHttpData carrier = new GateInboundHttpData(request, () -> {
+        }, terminations::incrementAndGet);
+        ByteBuf chunk = Unpooled.copiedBuffer("{}", StandardCharsets.UTF_8);
+        carrier.enqueue(chunk);
+        carrier.complete();
+
+        orchestrator.doOrchestrate(carrier, new SequencedHttpConnection(channel, 1));
+
+        assertTrue(carrier.isTerminated(), "请求体取尽后流正常结束");
+        assertEquals(0, terminations.get(), "正常收齐不发提前终止信号");
+        assertEquals(0, chunk.refCnt(), "已交付分块由载体归还引用");
+        request.release();
         drainOutbound(channel);
     }
 
@@ -1015,7 +1192,7 @@ class RequestOrchestratorTest {
         }
 
         @Override
-        public Object parse(FullHttpRequest request, Charset defaultCharset) {
+        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
             return MARKER;
         }
     }
@@ -1039,7 +1216,7 @@ class RequestOrchestratorTest {
         }
 
         @Override
-        public Object parse(FullHttpRequest request, Charset defaultCharset) {
+        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
             return produced;
         }
     }

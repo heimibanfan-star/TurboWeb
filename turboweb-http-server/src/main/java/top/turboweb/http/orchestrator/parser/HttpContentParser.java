@@ -1,6 +1,8 @@
 package top.turboweb.http.orchestrator.parser;
 
-import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.buffer.ByteBuf;
+import io.netty.handler.codec.http.HttpRequest;
+import reactor.core.publisher.Flux;
 import top.turboweb.http.core.ContentType;
 import top.turboweb.server.application.ResourceProvider;
 
@@ -36,12 +38,18 @@ public interface HttpContentParser {
 
     /**
      * 解析请求体为内容对象。
-     * <p>解析必须在本调用内完全消费请求体：编排流程在请求消息装配完成后立即释放请求对象，
-     * 请求体内存随之回收；实现不得持有请求引用、不得在本调用返回后延迟读取请求体。</p>
+     * <p>请求头与请求体分开给出：请求头供类型判定与编码判定取用，请求体一律从分块流取用。
+     * 头消息可能自带请求体（整块请求作为头到达），实现不得读它，否则与流交付的同一份体重复。</p>
+     * <p>请求体为单订阅热流，分块采用借用语义，仅在交付回调内有效，回调返回后由流释放，
+     * 需跨回调或跨线程持有须在回调内自行 retain 并负责后续释放。</p>
+     * <p>解析必须在本调用内完全消费请求体：编排流程在请求处理收尾时终止请求体流，
+     * 未被消费的分块随之丢弃；实现不得持有请求头引用、不得在本调用返回后延迟读取请求体。
+     * 阻塞取用分块可复用 {@link HttpBodyConsumer}，它在调用线程消费并按一次一批续订。</p>
      *
-     * @param request        待解析的请求对象
+     * @param head           请求头，供类型与编码判定取用；请求体不从此取
+     * @param body           请求体分块流，单订阅
      * @param defaultCharset 请求头未声明 charset 时的缺省解码编码
      * @return 解析出的内容对象，不为 {@code null}
      */
-    Object parse(FullHttpRequest request, Charset defaultCharset);
+    Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset);
 }
