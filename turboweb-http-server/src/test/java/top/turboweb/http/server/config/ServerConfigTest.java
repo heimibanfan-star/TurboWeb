@@ -68,17 +68,21 @@ class ServerConfigTest {
     }
 
     @Test
-    @DisplayName("idleCloseTime 被原样承载且负数立即拒绝")
+    @DisplayName("idleCloseTime 被原样承载，0 合法而负数立即拒绝")
     void idleCloseTimeIsCarriedAndValidated() {
         assertEquals(30000L, ServerConfig.builder().idleCloseTime(30000).build().getIdleCloseTime());
+        assertEquals(0L, ServerConfig.builder().idleCloseTime(0).build().getIdleCloseTime(),
+                "0 表示不启用空闲回收，是合法取值");
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().idleCloseTime(-1),
                 "负数阈值必须立即抛出");
     }
 
     @Test
-    @DisplayName("highWatermark 被原样承载且非正数立即拒绝")
+    @DisplayName("highWatermark 被原样承载，1 合法而非正数立即拒绝")
     void highWatermarkIsCarriedAndValidated() {
         assertEquals(4096, ServerConfig.builder().highWatermark(4096).build().getHighWatermark());
+        assertEquals(1, ServerConfig.builder().highWatermark(1).build().getHighWatermark(),
+                "1 是合法的最小高水位");
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().highWatermark(0),
                 "高水位为0意味着任何分块都停读，必须立即抛出");
         assertThrows(IllegalArgumentException.class, () -> ServerConfig.builder().highWatermark(-1));

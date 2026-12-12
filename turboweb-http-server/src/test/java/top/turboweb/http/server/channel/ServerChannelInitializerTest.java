@@ -151,4 +151,27 @@ class ServerChannelInitializerTest {
             channel.close();
         }
     }
+
+    @Test
+    @DisplayName("空闲回收阈值配为0表示不启用，不装配空闲处理器")
+    void idleCloseHandlerNotAssembledWhenDisabled() {
+        ServerApplicationManager manager = new ServerApplicationManager();
+        ServerConfig config = ServerConfig.builder().maxContentLength(2048).idleCloseTime(0).build();
+        ServerChannelInitializer initializer =
+                new ServerChannelInitializer(manager, new ConnectLimiterChannelHandler(10), config);
+
+        EmbeddedChannel channel = new EmbeddedChannel(initializer);
+        try {
+            channel.runPendingTasks();
+            channel.checkException();
+
+            List<Class<?>> classes = handlerClasses(channel);
+            assertEquals(-1, classes.indexOf(IdleCloseChannelHandler.class),
+                    "阈值为0时不得装配空闲处理器，实际管道: " + classes);
+            assertTrue(classes.indexOf(InboundGateChannelHandler.class) >= 0,
+                    "不启用空闲回收不影响入站门装配");
+        } finally {
+            channel.close();
+        }
+    }
 }

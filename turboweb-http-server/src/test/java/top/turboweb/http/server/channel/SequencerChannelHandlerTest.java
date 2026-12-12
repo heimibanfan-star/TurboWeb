@@ -198,6 +198,31 @@ class SequencerChannelHandlerTest {
     }
 
     @Test
+    void windowSlidesForwardAsResponsesComplete() {
+        EmbeddedChannel channel = newChannel(1);
+        long first = dispatchRequest(channel, "/1");
+        assertEquals(1, first, "首个请求占满在途窗口");
+
+        writeOut(channel, sequenced(first, response("head")));
+        writeOut(channel, sequenced(first, LastHttpContent.EMPTY_LAST_CONTENT));
+        channel.readOutbound();
+        channel.readOutbound();
+
+        // 终止块写出后写出游标进一，窗口滑出一格：第二个请求重新获准
+        long second = dispatchRequest(channel, "/2");
+        assertEquals(2, second, "写出游标推进后窗口滑动，新请求正常派发");
+        assertTrue(channel.isOpen(), "窗口滑动后连接保持");
+
+        // 窗口再次占满：第三个请求超窗终止并断连
+        GateInboundHttpData third = carrier("/3");
+        channel.writeInbound(third);
+        channel.runPendingTasks();
+        assertTrue(third.isTerminated(), "窗口再次占满后超窗请求终止");
+        assertFalse(channel.isOpen(), "在途请求数超过阈值断开连接");
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
     void inboundAfterCloseIsTerminatedNotForwarded() throws Exception {
         SequencerChannelHandler handler = new SequencerChannelHandler(8);
         List<Object> fired = new ArrayList<>();
