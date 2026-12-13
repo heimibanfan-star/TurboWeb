@@ -5,10 +5,13 @@ import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link VoidContentParser} 的空内容口径：收取分块不读不持，产出内容恒为 {@code null}。
@@ -33,7 +36,7 @@ class VoidContentParserTest {
     void offerAcceptsEmptyChunk() {
         VoidContentParser.INSTANCE.offer(Unpooled.EMPTY_BUFFER);
 
-        assertNull(VoidContentParser.INSTANCE.parse(), "空块交付后仍无内容");
+        assertNull(VoidContentParser.INSTANCE.parse().join(), "空块交付后仍无内容");
     }
 
     @Test
@@ -44,8 +47,8 @@ class VoidContentParserTest {
             VoidContentParser.INSTANCE.offer(first);
             VoidContentParser.INSTANCE.offer(second);
 
-            assertNull(VoidContentParser.INSTANCE.parse(), "交付多少分块都不聚合，内容恒为 null");
-            assertNull(VoidContentParser.INSTANCE.parse(), "重复取内容仍为 null，不残留请求态");
+            assertNull(VoidContentParser.INSTANCE.parse().join(), "交付多少分块都不聚合，内容恒为 null");
+            assertNull(VoidContentParser.INSTANCE.parse().join(), "重复取内容仍为 null，不残留请求态");
         } finally {
             first.release();
             second.release();
@@ -58,5 +61,29 @@ class VoidContentParserTest {
         HttpContentParser second = VoidContentParser.INSTANCE;
 
         assertSame(first, second, "无请求态，单例跨请求共享");
+    }
+
+    @Test
+    void offerReturnsAlreadyCompletedSignal() {
+        ByteBuf chunk = Unpooled.wrappedBuffer("a".getBytes(StandardCharsets.UTF_8));
+        try {
+            CompletableFuture<Void> signal = VoidContentParser.INSTANCE.offer(chunk);
+
+            assertTrue(signal.isDone(), "空内容无内部工作，交付即消化完毕，交付方可立即续订");
+            assertFalse(signal.isCompletedExceptionally());
+            assertSame(signal, VoidContentParser.INSTANCE.offer(chunk), "已完成凭据跨交付共用，不逐块新建");
+        } finally {
+            chunk.release();
+        }
+    }
+
+    @Test
+    void parseReturnsAlreadyCompletedSignal() {
+        CompletableFuture<Object> content = VoidContentParser.INSTANCE.parse();
+
+        assertTrue(content.isDone(), "空内容无收尾工作，取内容即落定");
+        assertFalse(content.isCompletedExceptionally());
+        assertNull(content.join(), "凭据落定的内容恒为 null");
+        assertSame(content, VoidContentParser.INSTANCE.parse(), "已完成内容凭据跨调用共用，不逐次新建");
     }
 }

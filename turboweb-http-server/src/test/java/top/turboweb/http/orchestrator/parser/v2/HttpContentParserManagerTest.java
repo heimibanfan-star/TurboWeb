@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -50,15 +51,16 @@ class HttpContentParserManagerTest {
         private final ByteArrayOutputStream collected = new ByteArrayOutputStream();
 
         @Override
-        public void offer(ByteBuf chunk) {
+        public CompletableFuture<Void> offer(ByteBuf chunk) {
             byte[] copy = new byte[chunk.readableBytes()];
             chunk.getBytes(chunk.readerIndex(), copy);
             collected.writeBytes(copy);
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
-        public Object parse() {
-            return collected.toString(StandardCharsets.UTF_8);
+        public CompletableFuture<Object> parse() {
+            return CompletableFuture.completedFuture(collected.toString(StandardCharsets.UTF_8));
         }
     }
 
@@ -248,8 +250,8 @@ class HttpContentParserManagerTest {
             try {
                 firstParser.offer(firstChunk);
                 secondParser.offer(secondChunk);
-                assertEquals("one", firstParser.parse(), "先到的请求只收自己的分块");
-                assertEquals("two", secondParser.parse(), "后到的请求不受前一请求残留影响");
+                assertEquals("one", firstParser.parse().join(), "先到的请求只收自己的分块");
+                assertEquals("two", secondParser.parse().join(), "后到的请求不受前一请求残留影响");
             } finally {
                 firstChunk.release();
                 secondChunk.release();
@@ -361,7 +363,7 @@ class HttpContentParserManagerTest {
             ByteBuf chunk = Unpooled.wrappedBuffer("<a/>".getBytes(StandardCharsets.UTF_8));
             try {
                 parser.offer(chunk);
-                assertEquals("<a/>", parser.parse());
+                assertEquals("<a/>", parser.parse().join());
             } finally {
                 chunk.release();
             }
@@ -378,7 +380,7 @@ class HttpContentParserManagerTest {
             ByteBuf chunk = Unpooled.wrappedBuffer("ignored".getBytes(StandardCharsets.UTF_8));
             try {
                 parser.offer(chunk);
-                assertNull(parser.parse(), "降级路径不产出内容");
+                assertNull(parser.parse().join(), "降级路径不产出内容");
                 assertEquals(1, chunk.refCnt(), "降级路径不持有分块");
             } finally {
                 chunk.release();

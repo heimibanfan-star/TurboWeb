@@ -2,6 +2,8 @@ package top.turboweb.http.orchestrator.parser.v2;
 
 import io.netty.buffer.ByteBuf;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * 空内容解析器：不承接任何内容类型，收取分块时不做任何收集与拷贝，产出内容恒为 {@code null}。
  *
@@ -15,6 +17,12 @@ public final class VoidContentParser implements HttpContentParser {
     /** 全局唯一实例 */
     public static final VoidContentParser INSTANCE = new VoidContentParser();
 
+    /** 消化凭据：空内容无内部工作，交付即消化完毕，跨请求共用一个已完成凭据 */
+    private static final CompletableFuture<Void> CONSUMED = CompletableFuture.completedFuture(null);
+
+    /** 内容凭据：空内容无收尾工作，跨请求共用一个已完成的空内容凭据 */
+    private static final CompletableFuture<Object> CONTENT = CompletableFuture.completedFuture(null);
+
     private VoidContentParser() {
     }
 
@@ -22,19 +30,21 @@ public final class VoidContentParser implements HttpContentParser {
      * 丢弃分块：不读取、不拷贝、不 retain，分块由交付方在本调用返回后释放。
      *
      * @param chunk 请求体分块，忽略
+     * @return 已完成的消化凭据，交付方可立即续订下一块
      */
     @Override
-    public void offer(ByteBuf chunk) {
-        // 空内容不收集任何字节
+    public CompletableFuture<Void> offer(ByteBuf chunk) {
+        // 空内容不收集任何字节，无待完成的工作
+        return CONSUMED;
     }
 
     /**
-     * 产出空内容。
+     * 产出空内容凭据。
      *
-     * @return 恒为 {@code null}
+     * @return 已完成的凭据，内容恒为 {@code null}
      */
     @Override
-    public Object parse() {
-        return null;
+    public CompletableFuture<Object> parse() {
+        return CONTENT;
     }
 }
