@@ -86,4 +86,15 @@ class VoidContentParserTest {
         assertNull(content.join(), "凭据落定的内容恒为 null");
         assertSame(content, VoidContentParser.INSTANCE.parse(), "已完成内容凭据跨调用共用，不逐次新建");
     }
+
+    @Test
+    void destroyReturnsSharedCompletedCredential() {
+        CompletableFuture<Void> destroyed = VoidContentParser.INSTANCE.destroy();
+
+        assertTrue(destroyed.isDone(), "空内容无资源可释放，销毁即落定");
+        assertFalse(destroyed.isCompletedExceptionally());
+        assertNull(destroyed.join());
+        assertSame(destroyed, VoidContentParser.INSTANCE.destroy(), "已完成销毁凭据跨调用共用，不逐次新建");
+        assertNull(VoidContentParser.INSTANCE.parse().join(), "销毁不改变单例的空内容口径，后续请求照常使用");
+    }
 }

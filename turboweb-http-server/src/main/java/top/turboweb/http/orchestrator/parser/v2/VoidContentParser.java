@@ -23,6 +23,9 @@ public final class VoidContentParser implements HttpContentParser {
     /** 内容凭据：空内容无收尾工作，跨请求共用一个已完成的空内容凭据 */
     private static final CompletableFuture<Object> CONTENT = CompletableFuture.completedFuture(null);
 
+    /** 销毁凭据：空内容无资源可释放，跨请求共用一个已完成的销毁凭据 */
+    private static final CompletableFuture<Void> DESTROYED = CompletableFuture.completedFuture(null);
+
     private VoidContentParser() {
     }
 
@@ -46,5 +49,15 @@ public final class VoidContentParser implements HttpContentParser {
     @Override
     public CompletableFuture<Object> parse() {
         return CONTENT;
+    }
+
+    /**
+     * 销毁空内容解析器：无资源可释放，直接返回已完成凭据。
+     *
+     * @return 已完成的销毁凭据，跨请求共用
+     */
+    @Override
+    public CompletableFuture<Void> destroy() {
+        return DESTROYED;
     }
 }

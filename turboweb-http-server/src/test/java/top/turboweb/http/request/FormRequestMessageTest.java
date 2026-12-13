@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link FormRequestMessage} 及其内容类的纯持有语义：字段与文件归档由解析器解码产出，
- * 消息只按入参原样持有；多部分内容私有持有解码器作释放锚，close 幂等。
+ * 消息只按入参原样持有；多部分内容以带解码器构造器持有释放锚（close 幂等），
+ * 无解码器构造器产出纯视图（close 空操作，释放归上游解析器）。
  */
 class FormRequestMessageTest {
 
@@ -62,9 +63,19 @@ class FormRequestMessageTest {
         Map<String, List<MultipartFile>> files = Map.of();
         assertThrows(NullPointerException.class, () -> new FormRequestMessage.MultipartFormData(null, files, null));
         assertThrows(NullPointerException.class, () -> new FormRequestMessage.MultipartFormData(params, null, null));
-        assertEquals("decoder can not be null",
-                assertThrows(NullPointerException.class,
-                        () -> new FormRequestMessage.MultipartFormData(params, files, null)).getMessage());
+        assertDoesNotThrow(() -> new FormRequestMessage.MultipartFormData(params, files, null),
+                "解码器可为空：纯视图实例不持有释放锚");
+    }
+
+    @Test
+    void decoderLessMultipartIsPureViewWithNoOpClose() {
+        Map<String, List<String>> params = Map.of("k", List.of("v"));
+        Map<String, List<MultipartFile>> files = Map.of();
+        FormRequestMessage.MultipartFormData content = new FormRequestMessage.MultipartFormData(params, files);
+        assertSame(params, content.formParams(), "无解码器构造器原样持有字段归档");
+        assertSame(files, content.formFiles(), "无解码器构造器原样持有文件归档");
+        assertDoesNotThrow(content::close, "无解码器的纯视图 close 为空操作");
+        assertDoesNotThrow(content::close, "重复 close 仍为空操作");
     }
 
     @Test

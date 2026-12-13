@@ -501,7 +501,7 @@ class FormContentParserTest {
             offer(parser, "a=1");
             Object content = parser.parse().join();
             assertFalse(content instanceof FormRequestMessage.MultipartFormData, "urlencoded 不产出多部分内容");
-            assertFalse(content instanceof AutoCloseable, "普通表单字段为堆上字符串，解码器已当场销毁");
+            assertFalse(content instanceof AutoCloseable, "普通表单字段为堆上字符串，内容对象不背负关闭义务");
         } finally {
             Requests.release(head);
         }
@@ -520,7 +520,7 @@ class FormContentParserTest {
             assertEquals(1, docs.size());
             assertEquals("a.txt", docs.getFirst().filename());
             assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8), docs.getFirst().readAll());
-            content.close();
+            parser.destroy();
         } finally {
             Requests.release(head);
         }
@@ -539,7 +539,7 @@ class FormContentParserTest {
                     assertInstanceOf(FormRequestMessage.MultipartFormData.class, parser.parse().join());
             assertEquals(List.of("v"), content.formParams().get("k"));
             assertEquals(1, content.formFiles().get("doc").size(), "边界跨分块仍只识别出一个文件段");
-            content.close();
+            parser.destroy();
         } finally {
             Requests.release(head);
         }
@@ -554,8 +554,8 @@ class FormContentParserTest {
                 assertInstanceOf(FormRequestMessage.MultipartFormData.class, parser.parse().join());
         Requests.release(head);
         assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8),
-                content.formFiles().get("doc").getFirst().readAll(), "上传数据体随内容对象持有，不依赖请求头存活");
-        content.close();
+                content.formFiles().get("doc").getFirst().readAll(), "上传数据体由解析器持有，不依赖请求头存活");
+        parser.destroy();
     }
 
     @Test

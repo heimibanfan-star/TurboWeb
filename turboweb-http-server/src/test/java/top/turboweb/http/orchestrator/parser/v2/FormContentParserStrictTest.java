@@ -10,6 +10,7 @@ import io.netty.handler.codec.http.multipart.Attribute;
 import io.netty.handler.codec.http.multipart.DefaultHttpDataFactory;
 import io.netty.handler.codec.http.multipart.FileUpload;
 import io.netty.handler.codec.http.multipart.HttpPostRequestDecoder;
+import io.netty.handler.codec.http.multipart.HttpPostRequestDecoder.ErrorDataDecoderException;
 import io.netty.handler.codec.http.multipart.InterfaceHttpData;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -31,11 +32,14 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -52,7 +56,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link FormContentParser} 的严格核查：语义正确性、内存释放安全、凭据契约、
  * 并发安全与临界区竞态。以穷举切分点钉住流式解码语义，以反射探针钉住解码器销毁
- * 与上传数据体释放，以手动执行器与多线程竞态钉住收集状态锁的串行化不变式。
+ * 与上传数据体释放，以手动执行器与多线程竞态钉住收集状态锁的串行化不变式，
+ * 以委托窗口与销毁竞态钉住销毁接口的幂等、凭据共用与资源必释放契约。
  */
 class FormContentParserStrictTest {
 
@@ -173,6 +178,11 @@ class FormContentParserStrictTest {
         return assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause();
     }
 
+    /** 取消凭据探针：以取消原因落定的凭据，get 直接抛 CancellationException 而非包装为 ExecutionException。 */
+    private static CancellationException cancellationOf(CompletableFuture<?> future) {
+        return assertThrows(CancellationException.class, () -> future.get(5, TimeUnit.SECONDS));
+    }
+
     /** 反射取解析器持有的解码器，用于钉住各路径的销毁事实。 */
     private static HttpPostRequestDecoder decoderOf(FormContentParser parser) {
         try {
@@ -181,6 +191,17 @@ class FormContentParserStrictTest {
             return (HttpPostRequestDecoder) field.get(parser);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("decoder field probe failed", e);
+        }
+    }
+
+    /** 反射取解析器的待喂队列：钉住终结路径清空残块，不滞留分块字节。 */
+    private static Deque<?> queueOf(FormContentParser parser) {
+        try {
+            Field field = FormContentParser.class.getDeclaredField("queue");
+            field.setAccessible(true);
+            return (Deque<?>) field.get(parser);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("queue field probe failed", e);
         }
     }
 
@@ -198,6 +219,29 @@ class FormContentParserStrictTest {
     /** 解码器已销毁的探针：销毁后取字段列表被解码器拒绝。 */
     private static void assertDecoderDestroyed(HttpPostRequestDecoder decoder) {
         assertThrows(IllegalStateException.class, decoder::getBodyHttpDatas, "解码器应已销毁");
+    }
+
+    /**
+     * 反射取多部分解码器的内部归档表：终止块喂入前 getBodyHttpDatas 被解码器拒绝，
+     * 构造归档阶段失败须在收尾前触达已归档的字段。
+     */
+    @SuppressWarnings("unchecked")
+    private static List<InterfaceHttpData> archivedDatasOf(HttpPostRequestDecoder decoder) {
+        try {
+            Field innerField = HttpPostRequestDecoder.class.getDeclaredField("decoder");
+            innerField.setAccessible(true);
+            Object inner = innerField.get(decoder);
+            Field mapField = inner.getClass().getDeclaredField("bodyMapHttpData");
+            mapField.setAccessible(true);
+            Map<String, List<InterfaceHttpData>> map = (Map<String, List<InterfaceHttpData>>) mapField.get(inner);
+            List<InterfaceHttpData> datas = new ArrayList<>();
+            for (List<InterfaceHttpData> list : map.values()) {
+                datas.addAll(list);
+            }
+            return datas;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("bodyMapHttpData field probe failed", e);
+        }
     }
 
     /** 构造带一个文件段的 multipart 请求体，文件内容为给定字节。 */
@@ -301,7 +345,7 @@ class FormContentParserStrictTest {
                     assertEquals(1, docs.size(), "切分点 " + split);
                     assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8), docs.getFirst().readAll(),
                             "切分点 " + split);
-                    content.close();
+                    parser.destroy();
                 }
             } finally {
                 Requests.release(head);
@@ -339,7 +383,7 @@ class FormContentParserStrictTest {
                 assertEquals(List.of("v\r"), paramContent.formParams().get("k"), "CR 被并入普通字段值");
                 assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8),
                         paramContent.formFiles().get("doc").getFirst().readAll(), "后序完整文件段不受影响");
-                paramContent.close();
+                atParam.destroy();
 
                 FormContentParser atFile = parser(head, INLINE);
                 offerBytes(atFile, Arrays.copyOfRange(body, 0, fileSplit));
@@ -349,7 +393,7 @@ class FormContentParserStrictTest {
                 assertEquals(List.of("v"), fileContent.formParams().get("k"), "前序完整字段不受影响");
                 assertArrayEquals("hello\r".getBytes(StandardCharsets.UTF_8),
                         fileContent.formFiles().get("doc").getFirst().readAll(), "CR 被并入文件内容");
-                fileContent.close();
+                atFile.destroy();
 
                 // 归因：同一交错直接喂裸解码器得到同样结果，确证边界源自解码器而非解析器喂入
                 HttpPostRequestDecoder decoder = new HttpPostRequestDecoder(
@@ -404,7 +448,7 @@ class FormContentParserStrictTest {
                 assertEquals("b.txt", docs.get(1).filename());
                 assertArrayEquals("hello".getBytes(StandardCharsets.UTF_8), docs.get(0).readAll());
                 assertArrayEquals("world".getBytes(StandardCharsets.UTF_8), docs.get(1).readAll());
-                content.close();
+                parser.destroy();
             } finally {
                 Requests.release(head);
             }
@@ -425,7 +469,7 @@ class FormContentParserStrictTest {
                 MultipartFile file = content.formFiles().get("bin").getFirst();
                 assertEquals(256, file.length());
                 assertArrayEquals(payload, file.readAll(), "全字节域内容原样保真，不做文本归一");
-                content.close();
+                parser.destroy();
             } finally {
                 Requests.release(head);
             }
@@ -441,7 +485,7 @@ class FormContentParserStrictTest {
                         assertInstanceOf(FormRequestMessage.MultipartFormData.class, parser.parse().join());
                 assertEquals(List.of("v"), content.formParams().get("k"));
                 assertTrue(content.formFiles().isEmpty(), "无文件段时文件归档为空表");
-                content.close();
+                parser.destroy();
             } finally {
                 Requests.release(head);
             }
@@ -473,6 +517,38 @@ class FormContentParserStrictTest {
         }
 
         @Test
+        void blankNameAttributeIsRejectedAtFeed() {
+            // 钉住解码器边界：空名字段在喂入阶段即被解码器拒绝，到不了归档层
+            FullHttpRequest head = formHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                CompletableFuture<Void> signal = offer(parser, "=v&a=1");
+                assertInstanceOf(ErrorDataDecoderException.class, causeOf(signal), "空名字段喂入即失败");
+                assertSame(causeOf(signal), causeOf(parser.parse()), "内容凭据以同一失败原因落定");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void blankNameFileUploadIsRejectedAtFeed() {
+            // 钉住解码器边界：空名文件段同样在喂入阶段被拒绝，不产出空键归档
+            FullHttpRequest head = multipartHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                CompletableFuture<Void> signal = offer(parser,
+                        "--T\r\nContent-Disposition: form-data; name=\"\"; filename=\"a.txt\"\r\n"
+                                + "Content-Type: text/plain\r\n\r\nhello\r\n--T--\r\n");
+                assertInstanceOf(ErrorDataDecoderException.class, causeOf(signal), "空名文件段喂入即失败");
+                assertSame(causeOf(signal), causeOf(parser.parse()), "内容凭据以同一失败原因落定");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
         void truncatedMultipartDropsIncompleteTrailingPart() {
             FullHttpRequest head = multipartHead();
             try {
@@ -486,7 +562,7 @@ class FormContentParserStrictTest {
                         assertInstanceOf(FormRequestMessage.MultipartFormData.class, parser.parse().join());
                 assertEquals(List.of("v"), content.formParams().get("k"), "前序完整段照常归档");
                 assertNull(content.formFiles().get("doc"), "未收齐的尾段被静默丢弃，不产出半成品文件");
-                content.close();
+                parser.destroy();
             } finally {
                 Requests.release(head);
             }
@@ -561,6 +637,28 @@ class FormContentParserStrictTest {
         }
 
         @Test
+        void directChunkUntouchedAfterDestroy() {
+            FullHttpRequest head = formHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                offer(parser, "a=1");
+                parser.destroy().join();
+                ByteBuf chunk = Unpooled.directBuffer(8);
+                chunk.writeBytes("b=2".getBytes(StandardCharsets.UTF_8));
+                try {
+                    parser.offer(chunk);
+                    assertEquals(1, chunk.refCnt(), "销毁后早退不 retain 直接内存分块");
+                    assertEquals(0, chunk.readerIndex(), "销毁后早退不移动读指针");
+                    assertEquals(3, chunk.readableBytes());
+                } finally {
+                    chunk.release();
+                }
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
         void offerCopiesBytesRatherThanHoldingReference() {
             FullHttpRequest head = formHead();
             ManualExecutor executor = new ManualExecutor();
@@ -586,7 +684,7 @@ class FormContentParserStrictTest {
         }
 
         @Test
-        void diskResidentUploadTempFileIsDeletedOnClose() throws Exception {
+        void diskResidentUploadTempFileIsDeletedOnDestroy() throws Exception {
             FullHttpRequest head = multipartHead();
             try {
                 FormContentParser parser = parser(head, INLINE, 1);
@@ -600,17 +698,17 @@ class FormContentParserStrictTest {
                 assertTrue(temp.exists(), "磁盘驻留上传段持有临时文件");
                 assertArrayEquals(payload, content.formFiles().get("doc").getFirst().readAll());
 
-                content.close();
-                assertFalse(temp.exists(), "close 销毁解码器并删除磁盘临时文件");
-                content.close();
-                assertFalse(temp.exists(), "重复 close 幂等，不重复销毁");
+                parser.destroy().join();
+                assertFalse(temp.exists(), "destroy 销毁解码器并删除磁盘临时文件");
+                parser.destroy().join();
+                assertFalse(temp.exists(), "重复 destroy 幂等，不重复销毁");
             } finally {
                 Requests.release(head);
             }
         }
 
         @Test
-        void inMemoryUploadBufferIsReleasedOnClose() throws Exception {
+        void inMemoryUploadBufferIsReleasedOnDestroy() throws Exception {
             FullHttpRequest head = multipartHead();
             try {
                 FormContentParser parser = parser(head, INLINE);
@@ -620,29 +718,32 @@ class FormContentParserStrictTest {
                 ByteBuf buffer = fileUploadOf(content.formFiles().get("doc").getFirst()).getByteBuf();
                 assertNotNull(buffer, "缺省阈值下小文件内存驻留");
                 assertTrue(buffer.refCnt() > 0);
-                content.close();
-                assertEquals(0, buffer.refCnt(), "close 释放内存驻留上传段的数据体");
+                parser.destroy().join();
+                assertEquals(0, buffer.refCnt(), "destroy 释放内存驻留上传段的数据体");
             } finally {
                 Requests.release(head);
             }
         }
 
         @Test
-        void urlencodedDecoderIsDestroyedAfterArchive() {
+        void urlencodedDecoderIsDestroyedOnDestroy() {
             FullHttpRequest head = formHead();
             try {
-                // 阈值 1 字节使长字段转磁盘驻留：归档后销毁须连带清掉临时数据
+                // 阈值 1 字节使长字段转磁盘驻留：归档后解码器仍由解析器持有，销毁时连带清掉临时数据
                 FormContentParser parser = parser(head, INLINE, 1);
                 offer(parser, "n=" + "y".repeat(8192));
                 assertInstanceOf(FormRequestMessage.FormData.class, parser.parse().join());
-                assertDecoderDestroyed(decoderOf(parser));
+                HttpPostRequestDecoder decoder = decoderOf(parser);
+                assertFalse(decoder.getBodyHttpDatas().isEmpty(), "归档后解码器仍存活，数据体由解析器持有");
+                parser.destroy().join();
+                assertDecoderDestroyed(decoder);
             } finally {
                 Requests.release(head);
             }
         }
 
         @Test
-        void multipartDecoderIsTransferredAliveAndDestroyedOnClose() {
+        void multipartDecoderStaysWithParserAndDestroyedOnDestroy() {
             FullHttpRequest head = multipartHead();
             try {
                 FormContentParser parser = parser(head, INLINE);
@@ -650,8 +751,10 @@ class FormContentParserStrictTest {
                 FormRequestMessage.MultipartFormData content =
                         assertInstanceOf(FormRequestMessage.MultipartFormData.class, parser.parse().join());
                 HttpPostRequestDecoder decoder = decoderOf(parser);
-                assertFalse(decoder.getBodyHttpDatas().isEmpty(), "移交时解码器存活，上传数据体仍可读");
+                assertFalse(decoder.getBodyHttpDatas().isEmpty(), "归档后解码器仍由解析器持有，上传数据体可读");
                 content.close();
+                assertFalse(decoder.getBodyHttpDatas().isEmpty(), "纯视图内容 close 为空操作，不销毁解码器");
+                parser.destroy().join();
                 assertDecoderDestroyed(decoder);
             } finally {
                 Requests.release(head);
@@ -673,9 +776,10 @@ class FormContentParserStrictTest {
         }
 
         @Test
-        void archiveFailureDestroysDecoder() {
+        void singleChunkFeedFailureDestroysDecoderWithData() {
             FullHttpRequest head = formHead();
             try {
+                // 无效转义与长字段同块到达：喂入阶段即失败，已登记的磁盘驻留数据随解码器销毁
                 FormContentParser parser = parser(head, INLINE, 1);
                 offer(parser, "n=" + "y".repeat(8192) + "&m=%zz");
                 assertTrue(parser.parse().isCompletedExceptionally());
@@ -695,6 +799,7 @@ class FormContentParserStrictTest {
                 offer(parser, "n=" + "y".repeat(8192));
                 assertTrue(parser.parse().isCompletedExceptionally());
                 assertDecoderDestroyed(decoderOf(parser));
+                assertTrue(queueOf(parser).isEmpty(), "拒绝终结清空在队残块，不滞留分块字节");
             } finally {
                 Requests.release(head);
             }
@@ -782,6 +887,7 @@ class FormContentParserStrictTest {
                 assertSame(cause, causeOf(queued), "在队残块以同一失败原因落定");
                 assertSame(cause, causeOf(late), "失败后迟到分块以同一失败原因落定");
                 assertSame(cause, causeOf(content), "内容凭据以同一失败原因落定，不额外包装");
+                assertTrue(queueOf(parser).isEmpty(), "失败收尾清空在队残块，不滞留分块字节");
             } finally {
                 Requests.release(head);
             }
@@ -1221,6 +1327,494 @@ class FormContentParserStrictTest {
                 assertEquals(List.of("1"), form.formParams().get("a"));
             } finally {
                 Requests.release(head);
+            }
+        }
+    }
+
+    @Nested
+    class Destroy {
+
+        @Test
+        void destroyIsIdempotentAndSharesOneCredential() {
+            FullHttpRequest head = formHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                CompletableFuture<Void> first = parser.destroy();
+                assertTrue(first.isDone(), "无在飞任务时就地销毁，凭据同步落定");
+                assertFalse(first.isCompletedExceptionally());
+                assertSame(first, parser.destroy(), "重复销毁返回同一凭据");
+                assertSame(first, parser.destroy(), "多次销毁仍共用一个凭据");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyWithoutInFlightTaskSelfCleans() {
+            FullHttpRequest head = formHead();
+            try {
+                // INLINE 下交付即喂入并让出解码器：销毁时无在飞任务，就地清理
+                FormContentParser parser = parser(head, INLINE);
+                offer(parser, "a=1");
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertTrue(destroyed.isDone(), "无在飞排空任务，销毁就地完成");
+                assertDecoderDestroyed(decoderOf(parser));
+                assertInstanceOf(CancellationException.class, cancellationOf(parser.parse()),
+                        "销毁后取内容以取消原因落定");
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyBeforeParseCancelsContentAndLateOffers() {
+            FullHttpRequest head = formHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                parser.destroy().join();
+                CompletableFuture<Object> content = parser.parse();
+                CancellationException cause = cancellationOf(content);
+                assertSame(content, parser.parse(), "销毁后重复取内容返回同一凭据");
+                CompletableFuture<Void> late = offer(parser, "a=1");
+                assertTrue(late.isCompletedExceptionally(), "销毁后到达的分块不再收集");
+                assertSame(cause, cancellationOf(late), "销毁后迟到分块以同一取消原因落定");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyWithInFlightTaskDefersToDrainAndCancelsQueuedSignals() throws Exception {
+            FullHttpRequest head = formHead();
+            ManualExecutor executor = new ManualExecutor();
+            try {
+                FormContentParser parser = parser(head, executor);
+                CompletableFuture<Void> first = offer(parser, "a=1&");
+                CompletableFuture<Void> queued = offer(parser, "b=2");
+                assertFalse(first.isDone(), "排空任务未放行，分块仍在队列中");
+
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertFalse(destroyed.isDone(), "有在飞任务时销毁委托该任务，凭据待其收尾后落定");
+                assertEquals(1, executor.submissions, "销毁不另提交排空任务");
+
+                executor.open = true;
+                executor.runPending();
+
+                assertTrue(destroyed.isDone(), "在飞任务观察到销毁请求后收尾，销毁凭据落定");
+                CancellationException cause = cancellationOf(first);
+                assertSame(cause, cancellationOf(queued), "在队残块以同一取消原因落定");
+                assertSame(cause, cancellationOf(parser.parse()), "内容凭据以同一取消原因落定");
+                assertDecoderDestroyed(decoderOf(parser));
+                assertTrue(queueOf(parser).isEmpty(), "销毁收尾清空在队残块，不滞留分块字节");
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyAfterSuccessReleasesDecoderAndInvalidatesView() throws Exception {
+            FullHttpRequest head = multipartHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                offer(parser, MULTIPART_BODY);
+                FormRequestMessage.MultipartFormData content =
+                        assertInstanceOf(FormRequestMessage.MultipartFormData.class, parser.parse().join());
+                ByteBuf buffer = fileUploadOf(content.formFiles().get("doc").getFirst()).getByteBuf();
+                assertTrue(buffer.refCnt() > 0, "成功归档后上传数据体仍可读");
+
+                parser.destroy().join();
+                assertEquals(0, buffer.refCnt(), "销毁释放上传数据体，内容视图随之失效");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyAfterRejectionIsHarmless() {
+            FullHttpRequest head = formHead();
+            ManualExecutor executor = new ManualExecutor();
+            executor.rejecting = true;
+            try {
+                FormContentParser parser = parser(head, executor);
+                offer(parser, "a=1");
+                assertTrue(parser.parse().isCompletedExceptionally(), "拒绝路径已失败收口");
+                assertDecoderDestroyed(decoderOf(parser));
+
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertTrue(destroyed.isDone(), "拒绝已销毁解码器，销毁凭据直接落定");
+                assertSame(destroyed, parser.destroy(), "拒绝后重复销毁共用同一凭据");
+                RequestParseException cause = assertInstanceOf(RequestParseException.class, causeOf(parser.parse()));
+                assertEquals(StatusLine.SERVICE_UNAVAILABLE, cause.getStatus(), "销毁不改写已落定的拒绝原因");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyAfterFeedFailureKeepsFailureCause() {
+            FullHttpRequest head = formHead();
+            try {
+                FormContentParser parser = parser(head, INLINE);
+                CompletableFuture<Void> bad = offer(parser, "n=%zz&a=1");
+                Throwable failureCause = causeOf(bad);
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertTrue(destroyed.isDone(), "失败已终结排空，销毁就地完成");
+                assertFalse(destroyed.isCompletedExceptionally());
+                assertSame(destroyed, parser.destroy(), "失败后重复销毁共用同一凭据");
+                assertSame(failureCause, causeOf(parser.parse()), "销毁不改写已落定的失败原因");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyAfterArchiveFailureKeepsFailureCause() throws Exception {
+            FullHttpRequest head = multipartHead();
+            ManualExecutor executor = new ManualExecutor();
+            try {
+                // 阈值 1 字节使字段转磁盘驻留：喂入完成后删掉临时文件，归档阶段读值失败
+                FormContentParser parser = parser(head, executor, 1);
+                offer(parser, "--T\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n"
+                        + "y".repeat(8192) + "\r\n--T--\r\n");
+                executor.open = true;
+                executor.runPending();
+                executor.open = false;
+                for (InterfaceHttpData data : archivedDatasOf(decoderOf(parser))) {
+                    if (data instanceof Attribute attribute) {
+                        assertTrue(attribute.getFile().delete(), "删除磁盘驻留字段的临时文件以构造归档读值失败");
+                    }
+                }
+                CompletableFuture<Object> content = parser.parse();
+                // 收尾在另一线程执行：跨线程交接收集状态锁，收尾漏释放锁会使后续销毁死锁
+                Thread finalizer = Thread.ofPlatform().start(executor::runPending);
+                Throwable failureCause = causeOf(content);
+                finalizer.join(10_000);
+                assertFalse(finalizer.isAlive(), "收尾线程按时完成");
+                assertInstanceOf(RequestParseException.class, failureCause, "归档读值失败以解析异常落定");
+
+                AtomicReference<CompletableFuture<Void>> destroyedRef = new AtomicReference<>();
+                Thread destroyer = Thread.ofPlatform().start(() -> destroyedRef.set(parser.destroy()));
+                destroyer.join(10_000);
+                assertFalse(destroyer.isAlive(), "跨线程销毁按时取得锁，收尾须已释放锁");
+                CompletableFuture<Void> destroyed = destroyedRef.get();
+                assertTrue(destroyed.isDone(), "归档失败已终结排空，销毁就地完成");
+                assertSame(destroyed, parser.destroy(), "归档失败后重复销毁共用同一凭据");
+                assertSame(failureCause, causeOf(parser.parse()), "销毁不改写已落定的归档失败原因");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void lateOfferAndRepeatedDestroyDuringDelegatedWindow() throws Exception {
+            FullHttpRequest head = formHead();
+            ManualExecutor executor = new ManualExecutor();
+            try {
+                FormContentParser parser = parser(head, executor);
+                CompletableFuture<Void> first = offer(parser, "a=1&");
+                CompletableFuture<Object> content = parser.parse();
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertFalse(destroyed.isDone(), "在飞任务未收尾，销毁凭据待其落定");
+                assertSame(destroyed, parser.destroy(), "委托窗口内重复销毁共用同一凭据");
+                assertFalse(destroyed.isDone(), "重复销毁不提前落定凭据");
+                assertSame(content, parser.parse(), "委托窗口内取内容返回同一凭据");
+
+                CompletableFuture<Void> late = offer(parser, "b=2");
+                assertTrue(late.isCompletedExceptionally(), "销毁请求后迟到分块不再入队，立即异常落定");
+                CancellationException cause = cancellationOf(late);
+                assertEquals(1, executor.submissions, "销毁与迟到交付都不另提交排空任务");
+
+                executor.open = true;
+                executor.runPending();
+                destroyed.get(5, TimeUnit.SECONDS);
+                assertSame(cause, cancellationOf(first), "在队首块以同一取消原因落定");
+                assertSame(cause, cancellationOf(content), "内容凭据以同一取消原因落定");
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyCredentialSettlesAfterResourcesAndSignals() throws Exception {
+            FullHttpRequest head = formHead();
+            ManualExecutor executor = new ManualExecutor();
+            try {
+                FormContentParser parser = parser(head, executor);
+                CompletableFuture<Void> first = offer(parser, "a=1&");
+                CompletableFuture<Void> queued = offer(parser, "b=2");
+                CompletableFuture<Object> content = parser.parse();
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertFalse(destroyed.isDone());
+
+                // 探针在销毁凭据落定的瞬间记录资源与在途凭据状态：落定即代表清理已全部完成
+                HttpPostRequestDecoder decoder = decoderOf(parser);
+                AtomicBoolean decoderDestroyedAtSettle = new AtomicBoolean();
+                AtomicBoolean signalsSettledAtSettle = new AtomicBoolean();
+                destroyed.whenComplete((ignored, error) -> {
+                    signalsSettledAtSettle.set(first.isDone() && queued.isDone() && content.isDone());
+                    try {
+                        decoder.getBodyHttpDatas();
+                        decoderDestroyedAtSettle.set(false);
+                    } catch (IllegalStateException ex) {
+                        decoderDestroyedAtSettle.set(true);
+                    }
+                });
+                executor.open = true;
+                executor.runPending();
+                destroyed.get(5, TimeUnit.SECONDS);
+                assertTrue(signalsSettledAtSettle.get(), "销毁凭据落定时在途凭据均已落定");
+                assertTrue(decoderDestroyedAtSettle.get(), "销毁凭据落定时解码器已销毁");
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void destroyDuringActiveDrainSettlesEveryCredential() throws Exception {
+            FullHttpRequest head = formHead();
+            ManualExecutor executor = new ManualExecutor();
+            try {
+                FormContentParser parser = parser(head, executor);
+                List<CompletableFuture<Void>> signals = new ArrayList<>();
+                for (int i = 0; i < 300; i++) {
+                    signals.add(offer(parser, "k" + i + "=v&"));
+                }
+                Thread drainer = Thread.ofPlatform().start(() -> {
+                    executor.open = true;
+                    executor.runPending();
+                });
+                // 首块消化凭据落定即排空已在飞：此刻请求销毁，命中喂入中途的委托路径
+                signals.getFirst().get(5, TimeUnit.SECONDS);
+                CompletableFuture<Void> destroyed = parser.destroy();
+                CompletableFuture<Object> content = parser.parse();
+                drainer.join(10_000);
+                assertFalse(drainer.isAlive(), "排空线程按时收尾");
+
+                destroyed.get(5, TimeUnit.SECONDS);
+                assertFalse(signals.getFirst().isCompletedExceptionally(), "销毁前已喂入的首块正常落定");
+                for (CompletableFuture<Void> signal : signals) {
+                    assertTrue(signal.isDone(), "喂入中途销毁后每个交付都有落定凭据");
+                }
+                cancellationOf(content);
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void rejectionFinalizesDelegatedDestroy() throws Exception {
+            FullHttpRequest head = formHead();
+            DeferredRejectExecutor executor = new DeferredRejectExecutor();
+            try {
+                FormContentParser parser = parser(head, executor);
+                List<CompletableFuture<Void>> signals = new ArrayList<>();
+                for (int i = 0; i < 3; i++) {
+                    signals.add(offer(parser, "k" + i + "=v&"));
+                }
+                CompletableFuture<Void> destroyed = parser.destroy();
+                assertFalse(destroyed.isDone(), "在飞任务未收尾，销毁委托等待");
+
+                executor.rejectAll();
+                destroyed.get(5, TimeUnit.SECONDS);
+                Throwable cause = causeOf(parser.parse());
+                assertInstanceOf(RequestParseException.class, cause, "拒绝先于销毁收尾落定时，内容以拒绝原因落定");
+                for (CompletableFuture<Void> signal : signals) {
+                    assertSame(cause, causeOf(signal), "在队分块以同一拒绝原因落定");
+                }
+                assertSame(destroyed, parser.destroy(), "拒绝收尾后重复销毁共用同一凭据");
+                assertDecoderDestroyed(decoderOf(parser));
+                assertEquals(1, executor.submissions, "拒绝终结后不再提交排空任务");
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void concurrentDestroyCallsShareOneCredential() throws Exception {
+            FullHttpRequest head = formHead();
+            ManualExecutor executor = new ManualExecutor();
+            try {
+                FormContentParser parser = parser(head, executor);
+                offer(parser, "a=1");
+                int callers = 16;
+                CyclicBarrier barrier = new CyclicBarrier(callers);
+                AtomicReferenceArray<CompletableFuture<Void>> results = new AtomicReferenceArray<>(callers);
+                List<Thread> threads = new ArrayList<>();
+                for (int i = 0; i < callers; i++) {
+                    int id = i;
+                    threads.add(Thread.ofPlatform().start(() -> {
+                        try {
+                            barrier.await(5, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e);
+                        }
+                        results.set(id, parser.destroy());
+                    }));
+                }
+                for (Thread thread : threads) {
+                    thread.join(10_000);
+                    assertFalse(thread.isAlive());
+                }
+                CompletableFuture<Void> first = results.get(0);
+                for (int i = 1; i < callers; i++) {
+                    assertSame(first, results.get(i), "并发销毁返回同一凭据");
+                }
+                executor.open = true;
+                executor.runPending();
+                first.get(5, TimeUnit.SECONDS);
+                assertDecoderDestroyed(decoderOf(parser));
+            } finally {
+                Requests.release(head);
+            }
+        }
+
+        @Test
+        void concurrentDestroyAndParseAlwaysReleasesDecoder() throws Exception {
+            BoundedMicroTaskExecutor offload = BoundedMicroTaskExecutor.of("form-strict-destroy", 2, 64);
+            try {
+                for (int round = 0; round < 100; round++) {
+                    FullHttpRequest head = multipartHead();
+                    try {
+                        FormContentParser parser = parser(head, offload);
+                        offer(parser, MULTIPART_BODY);
+                        CyclicBarrier barrier = new CyclicBarrier(2);
+                        AtomicReference<CompletableFuture<Object>> content = new AtomicReference<>();
+                        AtomicReference<CompletableFuture<Void>> destroyed = new AtomicReference<>();
+                        Thread parserThread = Thread.ofPlatform().start(() -> {
+                            try {
+                                barrier.await(5, TimeUnit.SECONDS);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                            content.set(parser.parse());
+                        });
+                        Thread destroyThread = Thread.ofPlatform().start(() -> {
+                            try {
+                                barrier.await(5, TimeUnit.SECONDS);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                            destroyed.set(parser.destroy());
+                        });
+                        parserThread.join(10_000);
+                        destroyThread.join(10_000);
+                        assertFalse(parserThread.isAlive(), "第 " + round + " 轮取内容线程按时完成");
+                        assertFalse(destroyThread.isAlive(), "第 " + round + " 轮销毁线程按时完成");
+
+                        // 销毁凭据必落定：无论与收尾如何交错，解码器最终都被销毁，不泄漏
+                        destroyed.get().get(10, TimeUnit.SECONDS);
+                        assertDecoderDestroyed(decoderOf(parser));
+                        // 内容凭据必落定：或正常产出（销毁晚于归档），或以取消原因异常（销毁先于归档）
+                        CompletableFuture<Object> parsed = content.get();
+                        assertTrue(parsed.isDone(), "第 " + round + " 轮内容凭据已落定，不永等");
+                    } finally {
+                        Requests.release(head);
+                    }
+                }
+            } finally {
+                offload.close();
+            }
+        }
+
+        @Test
+        void destroyRacingOffersAndParseNeverHangs() throws Exception {
+            BoundedMicroTaskExecutor offload = BoundedMicroTaskExecutor.of("form-strict-destroy-offers", 2, 64);
+            try {
+                byte[] body = MULTIPART_BODY.getBytes(StandardCharsets.UTF_8);
+                int third = body.length / 3;
+                byte[][] slices = {
+                        Arrays.copyOfRange(body, 0, third),
+                        Arrays.copyOfRange(body, third, 2 * third),
+                        Arrays.copyOfRange(body, 2 * third, body.length)
+                };
+                for (int round = 0; round < 100; round++) {
+                    FullHttpRequest head = multipartHead();
+                    try {
+                        FormContentParser parser = parser(head, offload);
+                        CyclicBarrier barrier = new CyclicBarrier(5);
+                        List<CompletableFuture<Void>> signals = Collections.synchronizedList(new ArrayList<>());
+                        AtomicReference<CompletableFuture<Object>> content = new AtomicReference<>();
+                        AtomicReference<CompletableFuture<Void>> destroyed = new AtomicReference<>();
+                        List<Thread> threads = new ArrayList<>();
+                        for (int t = 0; t < 3; t++) {
+                            int id = t;
+                            threads.add(Thread.ofPlatform().start(() -> {
+                                try {
+                                    barrier.await(5, TimeUnit.SECONDS);
+                                } catch (Exception e) {
+                                    throw new IllegalStateException(e);
+                                }
+                                signals.add(offerBytes(parser, slices[id]));
+                            }));
+                        }
+                        threads.add(Thread.ofPlatform().start(() -> {
+                            try {
+                                barrier.await(5, TimeUnit.SECONDS);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                            content.set(parser.parse());
+                        }));
+                        threads.add(Thread.ofPlatform().start(() -> {
+                            try {
+                                barrier.await(5, TimeUnit.SECONDS);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                            destroyed.set(parser.destroy());
+                        }));
+                        for (Thread thread : threads) {
+                            thread.join(10_000);
+                            assertFalse(thread.isAlive(), "第 " + round + " 轮竞态线程按时完成");
+                        }
+                        // 销毁凭据落定即全部清理完成：此后在途凭据必已经落定
+                        destroyed.get().get(10, TimeUnit.SECONDS);
+                        for (CompletableFuture<Void> signal : signals) {
+                            assertTrue(signal.isDone(), "第 " + round + " 轮每个交付都有落定凭据");
+                        }
+                        assertTrue(content.get().isDone(), "第 " + round + " 轮内容凭据已落定，不永等");
+                        assertDecoderDestroyed(decoderOf(parser));
+                    } finally {
+                        Requests.release(head);
+                    }
+                }
+            } finally {
+                offload.close();
+            }
+        }
+
+        @Test
+        void destroyRacingFeedFailureAlwaysSettles() throws Exception {
+            BoundedMicroTaskExecutor offload = BoundedMicroTaskExecutor.of("form-strict-destroy-failure", 2, 64);
+            try {
+                for (int round = 0; round < 100; round++) {
+                    FullHttpRequest head = formHead();
+                    try {
+                        FormContentParser parser = parser(head, offload);
+                        // 喂入失败与销毁请求并发：无论谁先收尾，全部凭据必落定、解码器必销毁
+                        CompletableFuture<Void> bad = offer(parser, "n=%zz&a=1");
+                        CompletableFuture<Void> queued = offer(parser, "&b=2");
+                        CompletableFuture<Void> destroyed = parser.destroy();
+                        CompletableFuture<Object> content = parser.parse();
+                        destroyed.get(10, TimeUnit.SECONDS);
+                        assertTrue(bad.isDone(), "第 " + round + " 轮失败分块凭据已落定");
+                        assertTrue(queued.isDone(), "第 " + round + " 轮在队分块凭据已落定");
+                        assertTrue(content.isDone(), "第 " + round + " 轮内容凭据已落定");
+                        assertDecoderDestroyed(decoderOf(parser));
+                    } finally {
+                        Requests.release(head);
+                    }
+                }
+            } finally {
+                offload.close();
             }
         }
     }

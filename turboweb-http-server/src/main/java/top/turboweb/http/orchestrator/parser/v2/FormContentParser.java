@@ -30,14 +30,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 表单内容解析器：按请求持有解码状态，承接 {@code application/x-www-form-urlencoded} 与
  * {@code multipart/form-data} 请求体，产出 {@link FormRequestMessage.FormData}；
- * 多部分请求体产出其子类 {@link FormRequestMessage.MultipartFormData}，
- * 解码器随内容对象移交、由其承担释放锚职责。
+ * 多部分请求体产出其子类 {@link FormRequestMessage.MultipartFormData}。
+ *
+ * <p><b>资源归属：</b>解码器及其归档的上传数据体（直接内存与磁盘临时文件）由本解析器独占持有，
+ * 产出的内容对象只是数据视图、不背负释放义务；调用方在请求处理结束或提前终止时调用
+ * {@link #destroy()} 统一销毁。销毁后内容视图失效，对其继续访问的后果由调用方承担。</p>
  *
  * <p><b>线程分工：</b>{@link #offer(ByteBuf)} 在交付线程上只把分块拷贝为堆上字节并入队，
  * 不触碰解码器；解码器的喂入、字段归档与销毁全部在卸载线程上执行。卸载执行器为多线程池、
@@ -49,8 +53,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p><b>取内容：</b>{@link #parse()} 标记输入结束并返回内容凭据，本调用不阻塞；
  * 凭据在卸载侧把剩余分块喂完并归档后落定，阻塞等待凭据须在允许阻塞的线程上进行。</p>
  *
- * <p><b>失败口径：</b>喂入或归档失败后就地销毁解码器，失败原因留至内容凭据异常完成；
- * 卸载任务未获受理时同样以失败收尾，不使取内容方永等。</p>
+ * <p><b>销毁：</b>{@link #destroy()} 返回销毁完成凭据，幂等且线程安全，任意时刻可调。
+ * 无在飞排空任务时就地销毁解码器并以取消原因落定全部在途凭据；有在飞任务时委托该任务
+ * 在锁内观察到销毁请求后执行同一套收尾，避免与喂入并发使用解码器。失败与拒绝路径
+ * 复用同一幂等销毁，不使取内容方或续订方永等。</p>
  */
 public class FormContentParser implements HttpContentParser {
 
@@ -65,10 +71,10 @@ public class FormContentParser implements HttpContentParser {
      */
     private static final int FIELD_BUFFER_LIMIT_DISABLED = -1;
 
-    /** 本次请求的表单解码器，只由排空任务在卸载线程上使用 */
+    /** 本次请求的表单解码器，只由排空任务在卸载线程上使用，销毁经销毁闩保证仅一次 */
     private final HttpPostRequestDecoder decoder;
 
-    /** 请求体是否为多部分表单：决定产出内容类型与解码器的归属 */
+    /** 请求体是否为多部分表单：决定产出内容类型 */
     private final boolean multipart;
 
     /** 承载解码与销毁的卸载执行器 */
@@ -76,7 +82,7 @@ public class FormContentParser implements HttpContentParser {
 
     /**
      * 收集状态锁：只护队列与下列标志，临界区内不做解码与 IO。
-     * 取内容与交付可能运行在虚拟线程上，故用可重入锁而非内置锁，等待锁时不钉住载体线程。
+     * 取内容、交付与销毁可能运行在虚拟线程上，故用可重入锁而非内置锁，等待锁时不钉住载体线程。
      */
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -89,11 +95,26 @@ public class FormContentParser implements HttpContentParser {
     /** 输入结束标志：parse 置位，排空任务据此在队列排空后进入收尾 */
     private boolean inputEnded;
 
+    /** 终结标志：排空任务已收尾或拒绝已落定，此后不再有解码器使用，销毁可就地执行 */
+    private boolean finished;
+
     /** 首个失败原因：置位后不再收集分块，收尾时销毁解码器并以此失败落定 */
     private Throwable failure;
 
+    /** 销毁请求标志：置位后不再收集分块，在飞排空任务据此转入销毁收尾 */
+    private boolean destroyRequested;
+
+    /** 销毁闩：解码器已销毁后置位，保证 decoder.destroy 至多执行一次 */
+    private boolean destroyed;
+
+    /** 销毁取消原因：首次请求销毁时建立，在途凭据以此异常落定 */
+    private Throwable destroyCause;
+
     /** 内容落定凭据：卸载侧收尾时落定，parse 原样返回，由调用方等待或组合 */
     private final CompletableFuture<Object> result = new CompletableFuture<>();
+
+    /** 销毁完成凭据：解码器销毁且在途凭据落定后完成，destroy 原样返回，重复调用共用 */
+    private final CompletableFuture<Void> destroySignal = new CompletableFuture<>();
 
     /**
      * 建立本次请求的表单解析器：判定内容类型与解码字符集，并装配解码器。
@@ -135,11 +156,11 @@ public class FormContentParser implements HttpContentParser {
 
     /**
      * 收取一个请求体分块：在借用窗口内拷贝字节后入队，解码留给卸载线程。
-     * <p>解析已失败时不再收集，凭据以失败原因异常完成；输入已结束后到达的分块同样不收集，
-     * 凭据立即完成。两种情形下分块都原样留给交付方释放。</p>
+     * <p>解析已销毁或已失败时不再收集，凭据以相应原因异常完成；输入已结束后到达的分块同样不收集，
+     * 凭据立即完成。各情形下分块都原样留给交付方释放。</p>
      *
      * @param chunk 请求体分块，不能为 {@code null}
-     * @return 本块喂入解码器后完成的凭据；卸载未受理时以拒绝原因异常完成
+     * @return 本块喂入解码器后完成的凭据；解析已销毁时以取消原因、已失败时以失败原因、卸载未受理时以拒绝原因异常完成
      * @throws NullPointerException 当 {@code chunk} 为 {@code null} 时抛出
      */
     @Override
@@ -151,6 +172,10 @@ public class FormContentParser implements HttpContentParser {
         boolean submit;
         lock.lock();
         try {
+            if (destroyRequested) {
+                signal.completeExceptionally(destroyCause);
+                return signal;
+            }
             if (failure != null) {
                 signal.completeExceptionally(failure);
                 return signal;
@@ -174,11 +199,12 @@ public class FormContentParser implements HttpContentParser {
     /**
      * 取表单内容凭据：标记输入结束，返回卸载侧收尾时落定的凭据，本调用不阻塞。
      * <p>剩余分块喂完并归档后凭据正常完成；解析失败时以失败原因异常完成，不产出半成品内容。
+     * 已请求销毁时不再提交排空任务，返回已以取消原因异常落定的凭据。
      * 重复调用返回同一凭据，不重复收尾。</p>
      *
      * @return 内容凭据：urlencoded 请求落定 {@link FormRequestMessage.FormData}，
      *         multipart 请求落定 {@link FormRequestMessage.MultipartFormData}；
-     *         字段解码失败或卸载任务未获受理时以失败原因异常完成
+     *         字段解码失败、卸载任务未获受理或已请求销毁时以相应原因异常完成
      */
     @Override
     public CompletableFuture<Object> parse() {
@@ -186,6 +212,9 @@ public class FormContentParser implements HttpContentParser {
         lock.lock();
         try {
             inputEnded = true;
+            if (destroyRequested) {
+                return result;
+            }
             submit = !draining;
             draining = true;
         } finally {
@@ -195,6 +224,44 @@ public class FormContentParser implements HttpContentParser {
             submitDrain();
         }
         return result;
+    }
+
+    /**
+     * 销毁解析器持有的资源：销毁解码器并回收其归档的全部上传数据体（直接内存与磁盘临时文件），
+     * 以取消原因落定全部在途凭据（在队分块凭据与内容凭据），返回销毁完成凭据。
+     * <p>幂等且线程安全，任意时刻可调：无在飞排空任务时就地销毁；有在飞任务时委托该任务
+     * 在锁内观察到销毁请求后执行销毁，避免与喂入并发使用解码器，凭据在销毁实际完成后落定。
+     * 重复调用返回同一凭据。销毁后内容视图失效，offer 与 parse 不再收集或收尾。</p>
+     *
+     * @return 销毁完成凭据，不为 {@code null}；解码器销毁且在途凭据落定后正常完成
+     */
+    @Override
+    public CompletableFuture<Void> destroy() {
+        boolean doDestroy;
+        lock.lock();
+        try {
+            if (destroyRequested) {
+                return destroySignal;
+            }
+            destroyRequested = true;
+            destroyCause = new CancellationException("form content parser destroyed");
+            if (draining && !finished) {
+                // 有在飞排空任务持有解码器：委托其在锁内观察到销毁请求后收尾并落定凭据
+                return destroySignal;
+            }
+            // 走到这里即无在飞任务：队列非空必有在飞任务且未终结，故此时队列必空，无残块可清理
+            doDestroy = !destroyed;
+            destroyed = true;
+            finished = true;
+        } finally {
+            lock.unlock();
+        }
+        if (doDestroy) {
+            decoder.destroy();
+        }
+        result.completeExceptionally(destroyCause);
+        destroySignal.complete(null);
+        return destroySignal;
     }
 
     /**
@@ -216,37 +283,42 @@ public class FormContentParser implements HttpContentParser {
     private void offloadRejected() {
         RequestParseException cause = new RequestParseException(
                 "form body parsing task is not accepted", StatusLine.SERVICE_UNAVAILABLE);
+        boolean doDestroy;
         List<Pending> abandoned;
         lock.lock();
         try {
-            if (failure != null) {
+            if (failure != null || finished) {
                 return;
             }
             failure = cause;
+            doDestroy = !destroyed;
+            destroyed = true;
+            finished = true;
             abandoned = List.copyOf(queue);
             queue.clear();
         } finally {
             lock.unlock();
         }
-        decoder.destroy();
-        for (Pending pending : abandoned) {
-            pending.signal().completeExceptionally(cause);
+        if (doDestroy) {
+            decoder.destroy();
         }
+        settle(abandoned, cause);
         result.completeExceptionally(cause);
+        destroySignal.complete(null);
     }
 
     /**
      * 排空任务：在卸载线程上按到达顺序喂入分块，每喂完一块落定该块的消化凭据，
      * 队列排空且输入结束后归档内容。
-     * <p>失败与销毁同样在本任务内串行执行，不与在飞的喂入并发使用解码器；
-     * 失败时残块凭据一并异常落定。</p>
+     * <p>失败、销毁与归档同样在本任务内串行执行，不与在飞的喂入并发使用解码器；
+     * 失败或销毁时残块凭据一并异常落定。</p>
      */
     private void drain() {
         while (true) {
             Pending pending;
             lock.lock();
             try {
-                if (failure != null) {
+                if (destroyRequested || failure != null) {
                     break;
                 }
                 if (!queue.isEmpty()) {
@@ -274,32 +346,85 @@ public class FormContentParser implements HttpContentParser {
                 pending.signal().completeExceptionally(ex);
             }
         }
+        finalizeDrain();
+    }
+
+    /**
+     * 排空收尾：按销毁请求、失败、成功的优先级落定内容凭据并销毁解码器。
+     * <p>成功归档期间解码器仍在使用，终结标志在归档完成后才置位，使并发销毁在此期间委托本任务；
+     * 归档完成后复查销毁请求，命中则就地销毁，杜绝「委托落空」的漏销毁。</p>
+     */
+    private void finalizeDrain() {
         Throwable cause;
+        boolean doDestroy;
         List<Pending> abandoned;
         lock.lock();
         try {
-            cause = failure;
-            // 输入结束后不再入队，正常收尾时队列必为空；失败收尾时残块尚未喂入
+            if (destroyRequested) {
+                cause = destroyCause;
+                doDestroy = !destroyed;
+                destroyed = true;
+            } else if (failure != null) {
+                cause = failure;
+                doDestroy = !destroyed;
+                destroyed = true;
+            } else {
+                cause = null;
+                doDestroy = false;
+            }
             abandoned = List.copyOf(queue);
             queue.clear();
         } finally {
             lock.unlock();
         }
         if (cause != null) {
-            decoder.destroy();
-            for (Pending pending : abandoned) {
-                pending.signal().completeExceptionally(cause);
+            if (doDestroy) {
+                decoder.destroy();
             }
+            settle(abandoned, cause);
             result.completeExceptionally(cause);
+            lock.lock();
+            try {
+                finished = true;
+            } finally {
+                lock.unlock();
+            }
+            destroySignal.complete(null);
             return;
         }
+        Object content;
         try {
             // 终止块告知解码器请求体已收齐：未收齐时取字段列表会被解码器拒绝
             decoder.offer(LastHttpContent.EMPTY_LAST_CONTENT);
-            result.complete(archive());
+            content = archive();
         } catch (RuntimeException | Error ex) {
+            lock.lock();
+            try {
+                destroyed = true;
+                finished = true;
+            } finally {
+                lock.unlock();
+            }
             decoder.destroy();
             result.completeExceptionally(ex);
+            destroySignal.complete(null);
+            return;
+        }
+        boolean destroyNow;
+        lock.lock();
+        try {
+            finished = true;
+            destroyNow = destroyRequested && !destroyed;
+            if (destroyNow) {
+                destroyed = true;
+            }
+        } finally {
+            lock.unlock();
+        }
+        result.complete(content);
+        if (destroyNow) {
+            decoder.destroy();
+            destroySignal.complete(null);
         }
     }
 
@@ -319,8 +444,8 @@ public class FormContentParser implements HttpContentParser {
 
     /**
      * 归档解码产出：普通字段归参数表，上传段归文件表。
-     * <p>多部分内容的上传数据体归解码器持有，随内容对象移交；普通表单字段均为堆上字符串，
-     * 解码器当场销毁，产出对象无关闭义务。</p>
+     * <p>产出的内容对象只是数据视图，不持有解码器、不背负释放义务；上传数据体仍归本解析器的
+     * 解码器持有，由 {@link #destroy()} 统一销毁。普通表单字段均为堆上字符串。</p>
      *
      * @return 本次请求的表单内容对象
      */
@@ -351,17 +476,28 @@ public class FormContentParser implements HttpContentParser {
             }
         }
         if (multipart) {
-            return new FormRequestMessage.MultipartFormData(params, files, decoder);
+            return new FormRequestMessage.MultipartFormData(params, files);
         }
-        decoder.destroy();
         return new FormRequestMessage.FormData(params);
+    }
+
+    /**
+     * 以同一原因异常落定一批在队分块的消化凭据。
+     *
+     * @param abandoned 待落定的在队分块
+     * @param cause     异常落定的原因
+     */
+    private static void settle(List<Pending> abandoned, Throwable cause) {
+        for (Pending pending : abandoned) {
+            pending.signal().completeExceptionally(cause);
+        }
     }
 
     /**
      * 待喂入的分块：字节副本与本块的消化凭据。
      *
      * @param bytes  在交付线程上拷出的分块字节
-     * @param signal 本块喂入解码器后正常落定、喂入失败时异常落定的凭据
+     * @param signal 本块喂入解码器后正常落定、喂入失败或解析销毁时异常落定的凭据
      */
     private record Pending(byte[] bytes, CompletableFuture<Void> signal) {
     }
