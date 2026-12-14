@@ -5,7 +5,6 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.*;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor.FinallyType;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
@@ -19,8 +18,11 @@ import top.turboweb.http.exception.RouteHandlerException;
 import top.turboweb.http.exception.RouteHandlerException.ErrorCode;
 import top.turboweb.http.middleware.Middleware;
 import top.turboweb.http.middleware.NoopMiddleware;
-import top.turboweb.http.orchestrator.parser.HttpContentParser;
-import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.FormContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParser;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.JsonContentParserFactory;
 import top.turboweb.http.orchestrator.writer.MessageWriteHandler;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.orchestrator.writer.WriteHandlerSubscribe;
@@ -40,6 +42,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -64,14 +67,23 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class RequestOrchestratorTest {
 
-    /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源。 */
-    private static ResourceProvider emptyResourceProvider() {
-        return new ResourceManager.Builder().build(new LinkedHashMap<>());
+    /** 解析器资源视图：以内置空间登记同步卸载执行器，供内置解析器工厂按名取用。 */
+    private static ResourceProvider parserResourceProvider() {
+        Map<String, AutoCloseable> builtins = new LinkedHashMap<>();
+        builtins.put(ResourceNames.TASK_OFFLOAD_THREAD_POOL, Stubs.directExecutor());
+        return new ResourceManager.Builder().build(builtins);
     }
 
-    /** 内置解析器构成的内容解析器管理器（UTF-8 缺省字符集、无自定义解析器）。 */
+    /** 内置解析器工厂构成的内容解析器管理器（UTF-8 缺省字符集、无自定义工厂）。 */
     private static HttpContentParserManager contentParserManager() {
-        return new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), emptyResourceProvider());
+        return contentParserManager(StandardCharsets.UTF_8);
+    }
+
+    /** 内置解析器工厂构成的内容解析器管理器，缺省字符集由调用方给定。 */
+    private static HttpContentParserManager contentParserManager(Charset defaultCharset) {
+        return new HttpContentParserManager(defaultCharset,
+                List.of(new FormContentParserFactory(), new JsonContentParserFactory()),
+                parserResourceProvider());
     }
 
     /** 测试资源管理器：以内置空间登记给定微任务执行器与同步卸载执行器，供编排器与写出器管理器按名获取。 */
@@ -413,7 +425,7 @@ class RequestOrchestratorTest {
                 .corsConfig(HttpCorsConfig.builder().build())
                 .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
                 .sessionManagerHolder(() -> new BackHoleSessionManager())                .defaultCharset(gbk)
-                .contentParserManager(new HttpContentParserManager(gbk, List.of(), emptyResourceProvider()))
+                .contentParserManager(contentParserManager(gbk))
                 .build();
         EmbeddedChannel channel = new EmbeddedChannel();
         FullHttpRequest request = requestWith(HttpMethod.GET, null);
@@ -790,15 +802,15 @@ class RequestOrchestratorTest {
         EmbeddedChannel channel = new EmbeddedChannel();
         ContextCapturingMiddleware chain = new ContextCapturingMiddleware();
         HttpContentParserManager parserManager =
-                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(new MarkedContentParser()),
-                        emptyResourceProvider());
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(new MarkedContentParserFactory()),
+                        parserResourceProvider());
         RequestOrchestrator orchestrator = builderWith(chain, parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "text/csv", "a,b", StandardCharsets.UTF_8);
 
         orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
-        assertSame(MarkedContentParser.MARKER, chain.captured().message().content(),
-                "注入的管理器所持有的自定义解析器按类型分派，其产出进上下文");
+        assertSame(MarkedContentParserFactory.MARKER, chain.captured().message().content(),
+                "注入的管理器所持有的自定义工厂按类型分派，其产出进上下文");
         request.release();
         drainOutbound(channel);
     }
@@ -916,37 +928,37 @@ class RequestOrchestratorTest {
     }
 
     @Test
-    void closeableContentIsClosedByOrchestratorAtFinish() {
-        // 释放收口归属的钉：持有资源的内容（实现 AutoCloseable）由编排器在请求收尾统一关闭，上下文不承载释放入口
+    void parserDestroyedByOrchestratorAtFinish() {
+        // 释放收口归属的钉：解析器由编排器在请求收尾统一销毁，内容视图不背负释放义务，上下文不承载释放入口
         EmbeddedChannel channel = new EmbeddedChannel();
         ContextCapturingMiddleware chain = new ContextCapturingMiddleware();
-        ClosableProbeContent probe = new ClosableProbeContent();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
         HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
-                List.of(new FixedContentParser(probe)), emptyResourceProvider());
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
         RequestOrchestrator orchestrator = builderWith(chain, parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
 
         orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
-        assertTrue(probe.closed, "持有资源的内容由编排器在请求收尾关闭");
+        assertTrue(probe.destroyed, "解析器由编排器在请求收尾统一销毁");
         request.release();
         drainOutbound(channel);
     }
 
     @Test
-    void closeableContentClosedWhenChainThrows() {
-        // 异常边界的钉：内容产出后链内抛出，内容仍由编排器在同一异常边界内关闭，不随异常逃逸
+    void parserDestroyedWhenChainThrows() {
+        // 异常边界的钉：内容产出后链内抛出，解析器仍由编排器在同一异常边界内销毁，不随异常逃逸
         EmbeddedChannel channel = new EmbeddedChannel();
-        ClosableProbeContent probe = new ClosableProbeContent();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
         HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
-                List.of(new FixedContentParser(probe)), emptyResourceProvider());
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
         RequestOrchestrator orchestrator = builderWith(
                 new ThrowingMiddleware(new IllegalStateException("boom")), parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
 
         orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
-        assertTrue(probe.closed, "链内异常时内容仍在编排器异常边界内关闭");
+        assertTrue(probe.destroyed, "链内异常时解析器仍在编排器异常边界内销毁");
         assertEquals(1, request.refCnt(), "请求的调用方引用仍在");
         request.release();
         assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(), "链内异常落兜底页");
@@ -954,13 +966,13 @@ class RequestOrchestratorTest {
     }
 
     @Test
-    void closeableContentClosedWhenMessageAssemblyFails() {
-        // 装配边界的钉：内容产出后请求消息装配失败，内容仍由装配方法就地关闭，不随异常逃逸；
+    void parserDestroyedWhenMessageAssemblyFails() {
+        // 装配边界的钉：内容产出后请求消息装配失败，解析器仍由装配方法就地销毁，不随异常逃逸；
         // 失败点在会话初始化之前，会话收尾分支不进入
         EmbeddedChannel channel = new EmbeddedChannel();
-        ClosableProbeContent probe = new ClosableProbeContent();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
         HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
-                List.of(new FixedContentParser(probe)), emptyResourceProvider());
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
         RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager).build();
         // 非标准请求方式使请求行装配抛出：内容已产出，会话尚未初始化
         FullHttpRequest request = Requests.raw(new HttpMethod("FROBNICATE"), "/x", "x-test/probe",
@@ -968,7 +980,7 @@ class RequestOrchestratorTest {
 
         orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
-        assertTrue(probe.closed, "装配中途失败时内容仍由装配方法就地关闭");
+        assertTrue(probe.destroyed, "装配中途失败时解析器仍由装配方法就地销毁");
         assertEquals(1, request.refCnt(), "装配失败不改变请求引用归还时机");
         request.release();
         assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
@@ -1031,7 +1043,7 @@ class RequestOrchestratorTest {
 
     @Test
     void unmatchedContentTypeTerminatesUnconsumedBody() {
-        // 类型未命中时管理器返回 null 且不订阅请求体：终止归编排收尾，不由管理器承担
+        // 类型未命中时管理器降级空内容解析器，编排器归一化为无内容且不订阅请求体：终止归编排收尾
         EmbeddedChannel channel = new EmbeddedChannel();
         RequestOrchestrator orchestrator = builderWith(new ContextCapturingMiddleware()).build();
         FullHttpRequest request = Requests.raw(HttpMethod.POST, "/x", "text/plain", "body", StandardCharsets.UTF_8);
@@ -1048,21 +1060,31 @@ class RequestOrchestratorTest {
 
     @Test
     void parserFailureTerminatesUnconsumedBody() {
-        // 解析器中途抛出：请求体尚未取尽，异常传播后收尾仍终止流
+        // 解析器首块消化即失败：请求体尚未取尽，喂入桥取消订阅，异常传播后收尾仍终止流
         EmbeddedChannel channel = new EmbeddedChannel();
-        HttpContentParser failing = new HttpContentParser() {
+        HttpContentParserFactory failing = new HttpContentParserFactory() {
             @Override
             public Set<ContentType> contentTypes() {
                 return Set.of(ContentType.create("x-test/probe"));
             }
 
             @Override
-            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-                throw new IllegalStateException("parse boom");
+            public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+                return new HttpContentParser() {
+                    @Override
+                    public CompletableFuture<Void> offer(ByteBuf chunk) {
+                        return CompletableFuture.failedFuture(new IllegalStateException("parse boom"));
+                    }
+
+                    @Override
+                    public CompletableFuture<Object> parse() {
+                        return new CompletableFuture<>();
+                    }
+                };
             }
         };
         HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
-                List.of(failing), emptyResourceProvider());
+                List.of(failing), parserResourceProvider());
         RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager).build();
         FullHttpRequest request = Requests.raw(HttpMethod.POST, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
         BodyProbe probe = new BodyProbe(request);
@@ -1181,8 +1203,8 @@ class RequestOrchestratorTest {
         }
     }
 
-    /** 自定义解析器：承接 text/csv 并返回标记内容对象，用于证明注册后的分派。 */
-    private static class MarkedContentParser implements HttpContentParser {
+    /** 自定义解析器工厂：承接 text/csv 并产出恒返回标记内容对象的解析器，用于证明注册后的分派。 */
+    private static class MarkedContentParserFactory implements HttpContentParserFactory {
 
         static final Object MARKER = new Object();
 
@@ -1192,23 +1214,49 @@ class RequestOrchestratorTest {
         }
 
         @Override
-        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-            return MARKER;
+        public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+            return new HttpContentParser() {
+                @Override
+                public CompletableFuture<Void> offer(ByteBuf chunk) {
+                    return CompletableFuture.completedFuture(null);
+                }
+
+                @Override
+                public CompletableFuture<Object> parse() {
+                    return CompletableFuture.completedFuture(MARKER);
+                }
+            };
         }
     }
 
-    /** 关闭通道探针内容：实现 AutoCloseable，记录 close 是否被触发。 */
-    private static final class ClosableProbeContent implements AutoCloseable {
-        private boolean closed;
+    /** 销毁探针解析器：恒产出给定内容对象，记录 destroy 是否被触发，供销毁时机钉用例观测。 */
+    private static final class DestroyProbeParser implements HttpContentParser {
+        private final Object produced;
+        private boolean destroyed;
+
+        DestroyProbeParser(Object produced) {
+            this.produced = produced;
+        }
 
         @Override
-        public void close() {
-            closed = true;
+        public CompletableFuture<Void> offer(ByteBuf chunk) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<Object> parse() {
+            return CompletableFuture.completedFuture(produced);
+        }
+
+        @Override
+        public CompletableFuture<Void> destroy() {
+            destroyed = true;
+            return CompletableFuture.completedFuture(null);
         }
     }
 
-    /** 自定义解析器：恒产出给定内容对象，供关闭时机钉用例投喂持有资源的内容。 */
-    private record FixedContentParser(Object produced) implements HttpContentParser {
+    /** 销毁探针工厂：承接 x-test/probe，每请求产出同一探针实例供用例断言销毁时机。 */
+    private record DestroyProbeParserFactory(DestroyProbeParser probe) implements HttpContentParserFactory {
 
         @Override
         public Set<ContentType> contentTypes() {
@@ -1216,8 +1264,8 @@ class RequestOrchestratorTest {
         }
 
         @Override
-        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-            return produced;
+        public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+            return probe;
         }
     }
 

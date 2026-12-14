@@ -1,6 +1,5 @@
 package top.turboweb.http.server;
 
-import io.netty.buffer.ByteBuf;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultHttpRequest;
@@ -9,7 +8,6 @@ import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
 import top.turboweb.concurrent.thread.BoundedMicroTaskExecutor;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
@@ -23,8 +21,11 @@ import top.turboweb.http.orchestrator.HttpCorsConfig;
 import top.turboweb.http.orchestrator.HttpCorsHandler;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
-import top.turboweb.http.orchestrator.parser.HttpContentParser;
-import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.FormContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParser;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.JsonContentParserFactory;
 import top.turboweb.http.router.RouteHandlerManager;
 import top.turboweb.http.router.RouteRegister;
 import top.turboweb.http.server.channel.OrchestrationChannelHandler;
@@ -89,7 +90,7 @@ class HttpApplicationTest {
         assertThrows(NullPointerException.class, () -> builder.jsonSerializer(null));
         assertThrows(NullPointerException.class, () -> builder.corsConfig(null));
         assertThrows(NullPointerException.class, () -> builder.exceptionHandlers((Object) null));
-        assertThrows(NullPointerException.class, () -> builder.contentParsers((HttpContentParser) null));
+        assertThrows(NullPointerException.class, () -> builder.contentParserFactories((HttpContentParserFactory) null));
         assertThrows(NullPointerException.class, () -> builder.config(null));
         assertThrows(NullPointerException.class, () -> builder.taskOffloadExecutor(null));
         assertThrows(NullPointerException.class, () -> builder.middleware((Middleware) null));
@@ -449,18 +450,22 @@ class HttpApplicationTest {
     }
 
     @Test
-    void customContentParsersAreRegisteredIntoManager() throws Exception {
-        MarkerContentParser parser = new MarkerContentParser();
+    void customContentParserFactoriesAreRegisteredIntoManager() throws Exception {
+        MarkerContentParserFactory factory = new MarkerContentParserFactory();
         HttpApplication runtime = new HttpApplication.Builder()
                 .sessionManager(new NoopSessionManager())
-                .contentParsers(parser)
+                .contentParserFactories(factory)
                 .build();
 
         HttpContentParserManager manager = (HttpContentParserManager)
                 componentOf(orchestratorOf(runtime), "contentParserManager");
-        Map<?, ?> customParsers = (Map<?, ?>) fieldOf(manager, "customParsers");
-        assertSame(parser, customParsers.get("text/csv"),
-                "用户传入的自定义内容解析器经构建期装配进入管理器的自定义表");
+        Map<?, ?> parserFactories = (Map<?, ?>) fieldOf(manager, "parserFactories");
+        assertSame(factory, parserFactories.get("text/csv"),
+                "用户传入的自定义解析器工厂经构建期装配进入管理器的工厂表");
+        assertInstanceOf(FormContentParserFactory.class, parserFactories.get("application/x-www-form-urlencoded"),
+                "内置表单解析器工厂由构建期缺省注册");
+        assertInstanceOf(JsonContentParserFactory.class, parserFactories.get("application/json"),
+                "内置JSON解析器工厂由构建期缺省注册");
         runtime.close();
     }
 
@@ -756,10 +761,10 @@ class HttpApplicationTest {
     }
 
     /**
-     * 自定义内容解析器夹具：只声明 text/csv 类型，parse 不被调用（用例只核查构建期登记结果），
-     * 用于钉住用户传入的自定义内容解析器经构建期装配进入内容解析器管理器的自定义表。
+     * 自定义解析器工厂夹具：只声明 text/csv 类型，newParser 不被调用（用例只核查构建期登记结果），
+     * 用于钉住用户传入的自定义解析器工厂经构建期装配进入内容解析器管理器的工厂表。
      */
-    private static final class MarkerContentParser implements HttpContentParser {
+    private static final class MarkerContentParserFactory implements HttpContentParserFactory {
 
         @Override
         public Set<ContentType> contentTypes() {
@@ -767,8 +772,8 @@ class HttpApplicationTest {
         }
 
         @Override
-        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-            throw new AssertionError("marker parser must not be invoked during assembly");
+        public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+            throw new AssertionError("marker parser factory must not create parsers during assembly");
         }
     }
 

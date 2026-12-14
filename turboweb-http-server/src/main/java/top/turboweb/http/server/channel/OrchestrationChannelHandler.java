@@ -16,7 +16,7 @@ import java.util.Objects;
  * <p>
  * 只接收上游定序处理器封章的 {@link SequencedRequest}：以封装携带的序列号建立
  * 一请求一连接（连接写出的每条消息以该序列号封章，供响应定序），请求载体直接交给
- * {@link RequestOrchestrator} 编排执行，请求体以分块热流在任务线程内消费。
+ * {@link RequestOrchestrator} 编排执行，请求体以分块热流经编排器订阅喂入解析器。
  * 未封章的裸请求（如升级协议握手）不经本处理器，自动透传由后续处理器决定。
  * 本处理器标注了 {@link ChannelHandler.Sharable}，无连接级状态，作为单例由
  * {@link top.turboweb.http.server.HttpApplication} 装配并跨channel复用。

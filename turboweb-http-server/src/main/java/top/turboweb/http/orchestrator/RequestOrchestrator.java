@@ -15,7 +15,10 @@ import top.turboweb.http.session.SessionManager;
 import top.turboweb.http.session.SessionCookieNames;
 import top.turboweb.http.session.SessionManagerHolder;
 import top.turboweb.http.middleware.Middleware;
-import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParser;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.VoidContentParser;
 import top.turboweb.http.core.message.ByteResponseMessage;
 import top.turboweb.http.core.message.HeaderNames;
 import top.turboweb.http.core.message.HttpResponseMessage;
@@ -38,12 +41,13 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletionException;
 
 /**
  * 请求编排器：以建造者装配九个协作组件——中间件链、微任务执行器、
  * 响应消息写出器、结果转化处理器管理器、cors 配置、异常处理器管理器、
  * 会话管理器持有者、缺省字符集与请求体内容解析器管理器
- * （{@link HttpContentParserManager}，由装配方按缺省字符集与自定义解析器建立后传入）。
+ * （{@link HttpContentParserManager}，由装配方按缺省字符集与解析器工厂建立后传入）。
  * <p>
  * 组件全部 final、构造后不可变更；非空契约两级拒收：
  * 建造者配置方法对 null 入参即时拒绝，{@link Builder#build()} 对缺配组件拒绝并指名。
@@ -51,19 +55,27 @@ import java.util.Objects;
  * 微任务执行器、中间件链与会话管理器持有者仅持有、不负责其生命周期。
  * </p>
  * <p>
- * 已实现的流程：{@link #orchestrate} 把请求任务提交到微任务执行器，
- * 任务未受理（资源耗尽、排队放弃或线程未能启动）时直接写出 HTTP 429 响应；
+ * 已实现的流程：{@link #orchestrate} 在调用线程内按内容类型为本次请求建立解析器并
+ * 立即订阅请求体分块热流，喂入桥以停等背压逐块交付、收齐收口产出内容对象，
+ * 内容就位（或请求体失败）后再把请求提交到微任务执行器交接；
+ * 任务未受理（资源耗尽、排队放弃或线程未能启动）时直接写出 HTTP 429 响应。
+ * HEAD、预检与类型未命中的请求不建立解析器、不订阅请求体，内容留空直接交接。
  * {@link #doOrchestrate} 在任务线程内执行完整编排——OPTIONS 预检（携带
  * Access-Control-Request-Method）不进中间件链、直接以空正文 200 携带 CORS 响应头应答；
- * 其余请求（含非预检 OPTIONS）先转化为上下文的消息、
- * 按内容类型把请求体分块流交给解析器产出内容对象，随后执行中间件链并经结果转化链产出响应消息，
+ * 其余请求（含非预检 OPTIONS）把已就位的内容连同请求头装配为上下文消息，
+ * 随后执行中间件链并经结果转化链产出响应消息，
  * 过程中抛出的异常交由异常处理器管理器产出处理结果后转化，响应消息统一经
  * {@link HttpCorsHandler} 写入 CORS 头后写出。
- * 请求以流式载体传入：请求头随载体给出，请求体以分块热流交付，解析在任务线程内阻塞消费。
+ * 请求以流式载体传入：请求头随载体给出，请求体以分块热流交付；订阅与喂入在调用线程
+ * 非阻塞驱动，解码由解析器内部卸载执行器承载，任务线程只在内容就位后承载中间件链，
+ * 不在请求体收集期间阻塞占用。{@link #doOrchestrate} 的公开重载为同步驱动变体，
+ * 在调用线程内阻塞喂入取内容后执行同一编排流程，供直调与测试使用。
+ * 解析器自创建起由编排器负责销毁：请求处理结束或中途失败时统一调用其销毁接口，
+ * 解码状态与在途资源经其收口，产出的内容视图不背负释放义务。
  * 两个入口都在使用前自行持有请求头引用、用完归还自己持有的那一份，
  * 不触碰调用方的引用：经 {@link #orchestrate} 提交时先 retain 自持，再由微任务执行器的
  * 收尾回调在每次提交的收尾处统一归还——任务执行完毕与任务未受理两种收尾
- * 必然触发且仅触发一次，未受理路径在回调内先写出 429 再归还；直接调用
+ * 必然触发且仅触发一次，未受理路径在回调内先销毁解析器、写出 429 再归还；直接调用
  * {@link #doOrchestrate} 时同理，在响应写出后的收尾处归还自持引用。
  * 两路收尾同时无条件终止载体的请求体流：预检、HEAD、类型未命中、解析或装配中途失败
  * 都可能留下未被消费的分块，终止使其就地释放并让入站门恢复读控，已收齐的流终止为空操作。
@@ -98,7 +110,7 @@ public class RequestOrchestrator {
     private final SessionManagerHolder sessionManagerHolder;
     /** 缺省字符集（装配期由 HttpConfig 判定），随请求传入上下文，并用于响应转化与 Cookie 写出编码。 */
     private final Charset defaultCharset;
-    /** 请求体内容解析器管理器：由建造者装配传入，装配上下文时按内容类型解析请求体。 */
+    /** 请求体内容解析器管理器：由建造者装配传入，按内容类型为每请求产出独占的解析器。 */
     private final HttpContentParserManager contentParserManager;
 
     /**
@@ -130,15 +142,20 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 编排请求入口：使用前先自行持有请求头引用，再取起始时刻把请求提交到微任务执行器，
-     * 获取资源后在任务线程内执行 {@link #doOrchestrate}；任务未受理时（资源耗尽且不允许
-     * 排队、排队等待放弃或线程未能启动）不经中间件链与 CORS 处理，直接写出 HTTP 429 响应。
+     * 编排请求入口：使用前先自行持有请求头引用，再取起始时刻，在调用线程内按内容类型
+     * 建立解析器并立即订阅请求体分块热流；喂入桥以停等背压逐块交付、收齐收口，
+     * 内容就位（或请求体失败）后把请求提交到微任务执行器交接，在任务线程内执行
+     * {@link #doOrchestrate}。HEAD、预检与类型未命中的请求不建立解析器、不订阅请求体，
+     * 内容留空直接交接。任务未受理时（资源耗尽且不允许排队、排队等待放弃或线程未能启动）
+     * 不经中间件链与 CORS 处理，先销毁解析器再直接写出 HTTP 429 响应。
      * 正常与未受理两路写出均可监听时挂接完成回调打印 DEBUG 级请求日志，
-     * 耗时自本入口起始时刻起算、含任务提交前的排队等待。
+     * 耗时自本入口起始时刻起算、含请求体收集与任务提交前的排队等待。
      * 请求头引用由本入口 retain 自持：任务执行完毕与任务未受理两种收尾
-     * 均由收尾回调统一归还这一份并终止载体的请求体流，未受理路径先写出 429 再收尾；
+     * 均由收尾回调统一归还这一份并终止载体的请求体流；
      * 调用方的引用不受影响，由调用方自行归还。会话缺失则在本入口终止载体、
      * 归还自持引用后提交前拒收。收尾回调的必然执行使提交入口无需自行兜底归还。
+     * 本方法不阻塞调用线程：订阅建立后即返回，内容落定与交接在解析器内部工作线程
+     * 或请求体交付线程的回调内发生。
      *
      * @param carrier        流式请求载体，不能为 null；请求头随载体给出，请求体以分块热流交付
      * @param connectSession 当前连接会话，不能为 null，响应经其通道写出
@@ -156,11 +173,40 @@ public class RequestOrchestrator {
             throw new NullPointerException("connect session must not be null");
         }
         long startTime = System.nanoTime();
+        HttpContentParser parser = routeParser(head);
+        if (parser == null) {
+            // HEAD、预检或类型未命中：不订阅请求体，内容留空直接交接
+            handoff(carrier, connectSession, startTime, null, null, null);
+            return;
+        }
+        // 订阅在调用线程建立，内容凭据落定后再交接请求，任务线程不在请求体收集期间阻塞
+        HttpBodyFeed.feedAsync(parser, carrier.receiveBody()).whenComplete((content, failure) ->
+                handoff(carrier, connectSession, startTime, content, failure, parser));
+    }
+
+    /**
+     * 内容就位后把请求交接给微任务执行器：任务线程内执行完整编排流程，
+     * 收尾回调统一终止请求体流并归还编排入口自持的请求头引用。
+     * 任务未受理时先销毁解析器（任务未执行，销毁不经链收尾）、再写出 429，
+     * 随后与执行完毕路径共用同一收尾。
+     *
+     * @param carrier        流式请求载体
+     * @param connectSession 当前连接会话
+     * @param startTime      请求起始时刻（纳秒）
+     * @param content        已就位的请求体内容，无内容时为 null
+     * @param bodyFailure    请求体收集失败原因，成功时为 null
+     * @param parser         本次请求独占的解析器，HEAD、预检或类型未命中时为 null
+     */
+    private void handoff(StreamInBoundHttpData carrier, HttpConnection connectSession, long startTime,
+                         Object content, Throwable bodyFailure, HttpContentParser parser) {
+        HttpRequest head = carrier.request();
         microTaskExecutor.submit(
-                () -> doOrchestrate(carrier, connectSession, startTime),
+                () -> doOrchestrate(carrier, connectSession, startTime, content, bodyFailure, parser),
                 signal -> {
                     try {
                         if (signal.finallyType() == MicroTaskExecutor.FinallyType.NOT_ACCEPT) {
+                            // 任务未执行，解析器不经链收尾销毁，在此就地销毁后写出 429
+                            destroyParserQuietly(parser);
                             writeMessage(head.method().name(), head.uri(),
                                     HttpMethod.HEAD == head.method(), startTime,
                                     connectSession, toManyRequestsResponse());
@@ -174,10 +220,31 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 在当前线程执行完整编排流程：OPTIONS 预检请求（携带 Access-Control-Request-Method）
-     * 以空正文 200 携带 CORS 响应头直接应答、不进中间件链；其余请求（含非预检 OPTIONS）
-     * 先装配请求消息与内容，
-     * 再执行中间件链并把结果经结果转化链转化为响应消息，
+     * 按请求头为本次请求路由解析器：HEAD 不携带请求体、预检由框架直接应答，
+     * 二者与类型未命中同径不建立解析器；其余请求按内容类型取每请求独占的解析器，
+     * 降级为空内容解析器时视同未命中。
+     *
+     * @param head 请求头
+     * @return 本次请求独占的解析器，HEAD、预检或类型未命中时为 null
+     */
+    private HttpContentParser routeParser(HttpRequest head) {
+        if (HttpMethod.HEAD == head.method()) {
+            return null;
+        }
+        if (HttpCorsHandler.isPreflight(head.method().name(),
+                head.headers().get(HeaderNames.ACCESS_CONTROL_REQUEST_METHOD))) {
+            return null;
+        }
+        HttpContentParser routed = contentParserManager.newParser(head);
+        return routed == VoidContentParser.INSTANCE ? null : routed;
+    }
+
+    /**
+     * 同步驱动变体：在当前线程内阻塞喂入请求体取内容，再执行完整编排流程。
+     * OPTIONS 预检请求（携带 Access-Control-Request-Method）以空正文 200 携带 CORS
+     * 响应头直接应答、不进中间件链；HEAD 与类型未命中不订阅请求体、内容留空；
+     * 其余请求（含非预检 OPTIONS）先按内容类型建立解析器、经喂入桥阻塞取内容，
+     * 再装配请求消息与上下文，执行中间件链并把结果经结果转化链转化为响应消息，
      * 链执行或转化过程中抛出的异常交由 {@link ExceptionHandlerManager#handle(Throwable)}
      * 产出处理结果后再转化；正常与异常响应消息统一交 {@link HttpCorsHandler} 写入
      * CORS 头后交 {@link ResponseMessageWriter#write} 写出；CORS 头装配失败由处理器
@@ -188,6 +255,9 @@ public class RequestOrchestrator {
      * 在流程入口快照，链执行后写 CORS 头与请求日志只读快照。
      * 写出回调在写出正常结束时以 DEBUG 级打印请求日志（方法、URI、自起点耗时、写出成败），
      * 展示与否由日志级别控制，响应被忽略的长生命周期写出不记录。
+     * 本方法在调用线程阻塞等待请求体收齐，须在允许阻塞的线程上调用，
+     * 不得在请求体交付线程或 eventLoop 线程上调用；生产入口 {@link #orchestrate}
+     * 以订阅驱动、不阻塞调用线程。
      *
      * @param carrier        流式请求载体，请求头随载体给出，请求体以分块热流交付
      * @param connectSession 当前连接会话，响应经其通道写出
@@ -198,7 +268,18 @@ public class RequestOrchestrator {
         // 使用前自行持有引用，收尾只归还这一份，调用方的引用不受影响
         ReferenceCountUtil.retain(head);
         try {
-            doOrchestrate(carrier, connectSession, System.nanoTime());
+            HttpContentParser parser = routeParser(head);
+            Object content = null;
+            Throwable bodyFailure = null;
+            if (parser != null) {
+                try {
+                    content = HttpBodyFeed.feed(parser, carrier.receiveBody());
+                } catch (Throwable failure) {
+                    // 请求体收集失败：原因带入编排流程，由异常处理器按类型匹配产出响应
+                    bodyFailure = failure;
+                }
+            }
+            doOrchestrate(carrier, connectSession, System.nanoTime(), content, bodyFailure, parser);
         } finally {
             carrier.abort(BODY_DISCARDED);
             ReferenceCountUtil.release(head);
@@ -206,17 +287,23 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 编排流程实体，起点时刻由调用方给定（{@link #orchestrate} 传入提交前取的时刻，
-     * 使直调与经调度提交两路的耗时口径一致）。
+     * 编排流程实体，起点时刻与请求体内容由调用方给定（{@link #orchestrate} 传入订阅前取的
+     * 时刻与喂入桥产出的内容，使直调与经调度提交两路的耗时口径一致）。
      * 请求头在流程执行期间保持有效，引用由调用方负责持有与归还：经 {@link #orchestrate}
      * 提交时由微任务执行器的收尾回调归还自持引用，直接调用时由公开重载归还自持引用；
      * 请求体流的终止同样归调用方收尾，本方法不 retain、不释放请求头、不终止载体。
+     * 请求体收集失败时原因经 {@code bodyFailure} 带入，在中间件链边界内抛出，
+     * 由异常处理器按类型匹配产出响应，解析器销毁仍经链收尾统一执行。
      *
      * @param carrier        流式请求载体
      * @param connectSession 当前连接会话
      * @param startTime      请求起始时刻（纳秒），请求日志耗时起算点
+     * @param content        已就位的请求体内容，无内容时为 null
+     * @param bodyFailure    请求体收集失败原因，成功时为 null
+     * @param parser         本次请求独占的解析器，HEAD、预检或类型未命中时为 null
      */
-    private void doOrchestrate(StreamInBoundHttpData carrier, HttpConnection connectSession, long startTime) {
+    private void doOrchestrate(StreamInBoundHttpData carrier, HttpConnection connectSession, long startTime,
+                               Object content, Throwable bodyFailure, HttpContentParser parser) {
         HttpRequest head = carrier.request();
         // 请求行、来源头与预检请求头在流程入口快照：链执行后写 CORS 头与请求日志只读快照
         String method = head.method().name();
@@ -231,7 +318,7 @@ public class RequestOrchestrator {
             message = optionsResponse();
         } else {
             try {
-                message = startMiddleware(carrier, connectSession);
+                message = startMiddleware(carrier, connectSession, content, bodyFailure, parser);
             } catch (Throwable throwable) {
                 HttpResult handled = exceptionHandlerManager.handle(throwable);
                 message = resultToMessageHandler.convert(handled, defaultCharset);
@@ -314,35 +401,56 @@ public class RequestOrchestrator {
      *
      * @param carrier        流式请求载体，请求头引用由提交入口统一归还，本方法内不归还
      * @param connectSession 当前连接会话
+     * @param content        已就位的请求体内容，无内容时为 null
+     * @param bodyFailure    请求体收集失败原因，成功时为 null
+     * @param parser         本次请求独占的解析器，HEAD、预检或类型未命中时为 null
      * @return 链结果经转化与善后产出的响应消息，不为 null
      */
-    private HttpResponseMessage<?> startMiddleware(StreamInBoundHttpData carrier, HttpConnection connectSession) {
+    private HttpResponseMessage<?> startMiddleware(StreamInBoundHttpData carrier, HttpConnection connectSession,
+                                                   Object content, Throwable bodyFailure, HttpContentParser parser) {
         SessionManager sessionManager = sessionManagerHolder.getSessionManager();
         return sessionManager.sessionSafeScope(manager ->
-                executeMiddleware(carrier, connectSession, manager));
+                executeMiddleware(carrier, connectSession, manager, content, bodyFailure, parser));
     }
 
     /**
-     * 在会话安全作用域内执行中间件链：上下文装配就绪后调用链头，链结果经结果转化链
-     * 转化为响应消息；随后回写 Cookie，会话新建或路径变更时设置 JSESSIONID 的
-     * Set-Cookie 头。请求头在链执行期间保持有效，由提交入口统一归还，
-     * 本方法不归还请求头。
-     * <p>内容资源的关闭与会话续期在方法退出时无条件执行：链执行与善后的任何异常
-     * 都不会使内容逃过关闭。装配阶段失败的资源收口由 {@link #assembleContext}
-     * 就地完成。资源释放是创建方（本编排器）的职责，请求上下文不承载释放入口。</p>
+     * 在会话安全作用域内执行中间件链：请求体内容已由喂入桥就位，请求体收集失败时
+     * 原因在链边界内抛出、与链内异常同径交由异常处理器处置；内容就位时装配上下文，
+     * 上下文装配就绪后调用链头，链结果经结果转化链转化为响应消息；随后回写 Cookie，
+     * 会话新建或路径变更时设置 JSESSIONID 的 Set-Cookie 头。请求头在链执行期间保持有效，
+     * 由提交入口统一归还，本方法不归还请求头。
+     * <p>解析器的销毁与会话续期在方法退出时无条件执行：链执行与善后的任何异常
+     * 都不会使解析器逃过销毁。装配阶段失败的会话收口由 {@link #assembleContext}
+     * 就地完成，解析器销毁统一归本方法收尾，销毁幂等使重复调用无副作用。
+     * 资源释放是创建方（本编排器）的职责，请求上下文不承载释放入口。</p>
      *
      * @param carrier        流式请求载体，不能为 null；请求头引用归提交入口，本方法不归还
      * @param connectSession 当前连接会话
      * @param sessionManager 会话管理器
+     * @param content        已就位的请求体内容，无内容时为 null
+     * @param bodyFailure    请求体收集失败原因，成功时为 null
+     * @param parser         本次请求独占的解析器，HEAD、预检或类型未命中时为 null
      * @return 链结果经转化与善后产出的响应消息，不为 null
      */
     private HttpResponseMessage<?> executeMiddleware(StreamInBoundHttpData carrier, HttpConnection connectSession,
-                                                     SessionManager sessionManager) {
-        HttpContext context = assembleContext(carrier, connectSession, sessionManager);
-        HttpSession httpSession = context.httpSession();
-        // 会话标识在链执行前快照：链内可能改写 Cookie，善后比对以装配期取值为准
-        String originSessionId = context.cookies().getCookie(SessionCookieNames.JSESSIONID);
+                                                     SessionManager sessionManager, Object content,
+                                                     Throwable bodyFailure, HttpContentParser parser) {
+        HttpContext context = null;
         try {
+            if (bodyFailure != null) {
+                // 请求体收集失败：按原始类型外抛，受检异常保留完成异常包裹，供异常处理器按类型匹配
+                if (bodyFailure instanceof RuntimeException runtimeException) {
+                    throw runtimeException;
+                }
+                if (bodyFailure instanceof Error error) {
+                    throw error;
+                }
+                throw new CompletionException(bodyFailure);
+            }
+            context = assembleContext(carrier, connectSession, sessionManager, content);
+            HttpSession httpSession = context.httpSession();
+            // 会话标识在链执行前快照：链内可能改写 Cookie，善后比对以装配期取值为准
+            String originSessionId = context.cookies().getCookie(SessionCookieNames.JSESSIONID);
             // 执行中间件
             Object result = middleware.invoke(context);
             // 已是响应消息的返回值直接透传写出，其余交由结果转化处理器装配
@@ -362,39 +470,35 @@ public class RequestOrchestrator {
             }
             return responseMessage;
         } finally {
-            // 内容自装配成功起即由本方法负责关闭，链执行与善后的异常位置全部落在此边界内
-            closeContentQuietly(context.message().content());
-            httpSession.expireAt();
+            // 解析器自创建起即由本方法负责销毁，链执行与善后的异常位置全部落在此边界内
+            destroyParserQuietly(parser);
+            if (context != null) {
+                context.httpSession().expireAt();
+            }
         }
     }
 
     /**
-     * 装配请求上下文：初始化 Cookie 集合并读取会话标识，按内容类型把请求体分块流交给解析器
-     * 产出内容对象，再连同请求头装配为请求消息（请求方式、请求头、请求地址与请求体内容），
-     * 以装配产物初始化会话，连同连接会话与缺省编码装配为请求上下文。
-     * <p>HEAD 请求无请求体，内容侧以未声明类型的未知内容承载，不走解析器；
-     * 请求体无效（内容类型命中解析器而体解析失败）时异常在装配阶段抛出，
-     * 与链内异常同径交由异常处理器处置。</p>
-     * <p>装配中途失败时内容资源就地关闭，已初始化的会话同步续期收尾，异常原样外抛；
-     * 装配成功后内容与会话的收尾归调用方。请求体流未在本方法内消费完时，
-     * 其终止归提交入口的收尾兜底。</p>
+     * 装配请求上下文：初始化 Cookie 集合并读取会话标识，把已就位的请求体内容连同请求头
+     * 装配为请求消息（请求方式、请求头、请求地址与请求体内容），以装配产物初始化会话，
+     * 连同连接会话与缺省编码装配为请求上下文。
+     * <p>内容为 null（HEAD、预检或类型未命中）时装配为无体消息；请求体收集失败不进入
+     * 本方法，由 {@link #executeMiddleware} 在链边界内抛出。</p>
+     * <p>装配中途失败时已初始化的会话同步续期收尾，异常原样外抛；解析器销毁统一归
+     * {@link #executeMiddleware} 收尾。装配成功后解析器与会话的收尾归调用方。</p>
      *
      * @param carrier        流式请求载体，不能为 null；请求头引用归提交入口，本方法不归还
      * @param connectSession 当前连接会话
      * @param sessionManager 会话管理器
+     * @param content        已就位的请求体内容，无内容时为 null
      * @return 装配就绪的请求上下文，不为 null
      */
     private HttpContext assembleContext(StreamInBoundHttpData carrier, HttpConnection connectSession,
-                                        SessionManager sessionManager) {
+                                        SessionManager sessionManager, Object content) {
         HttpRequest head = carrier.request();
         // 初始化Cookie
         HttpCookies cookies = new DefaultHttpCookies(head.headers());
         String originSessionId = cookies.getCookie(SessionCookieNames.JSESSIONID);
-        // 请求在编排器内转化为上下文的对外契约：请求体内容先就位，再连同请求头装配为请求消息；
-        // HEAD 请求不携带请求体，内容留 null 装配为无体消息
-        Object content = HttpMethod.HEAD == head.method()
-                ? null
-                : contentParserManager.parse(head, carrier.receiveBody());
         HttpSession httpSession = null;
         try {
             HttpRequestMessage<?> message = assembleMessage(head, content, defaultCharset);
@@ -403,8 +507,7 @@ public class RequestOrchestrator {
             // 创建HttpContext对象
             return new FullHttpContext(message, httpSession, cookies, connectSession, defaultCharset);
         } catch (Throwable throwable) {
-            // 装配中途失败：内容自产出起即由本方法负责关闭，已初始化的会话同步收尾
-            closeContentQuietly(content);
+            // 装配中途失败：已初始化的会话同步收尾，解析器销毁归链收尾统一执行
             if (httpSession != null) {
                 httpSession.expireAt();
             }
@@ -413,20 +516,20 @@ public class RequestOrchestrator {
     }
 
     /**
-     * 静默关闭内容对象持有的资源：内容实现 {@link AutoCloseable}（持有解码器、直接内存或
-     * 磁盘临时文件等需归还资源）时调用其 {@link AutoCloseable#close()}；关闭抛出的异常
-     * 只记录不外抛，不影响请求其余环节的收尾。内容不持有资源时为空操作，重复调用无副作用。
+     * 静默销毁解析器持有的资源：调用 {@link HttpContentParser#destroy()} 丢弃解码状态与
+     * 在途资源并落定在途凭据；销毁抛出的异常只记录不外抛，不影响请求其余环节的收尾。
+     * 解析器为 null（HEAD 或类型未命中）时为空操作，销毁幂等使重复调用无副作用。
      *
-     * @param content 内容解析与装配阶段产出的内容对象，可为 null（装配在产出内容前失败），
-     *                为 null 时为空操作
+     * @param parser 本次请求的内容解析器，可为 null，为 null 时为空操作
      */
-    private void closeContentQuietly(Object content) {
-        if (content instanceof AutoCloseable autoCloseable) {
-            try {
-                autoCloseable.close();
-            } catch (Exception e) {
-                log.error("Failed to close http content", e);
-            }
+    private void destroyParserQuietly(HttpContentParser parser) {
+        if (parser == null) {
+            return;
+        }
+        try {
+            parser.destroy();
+        } catch (Exception e) {
+            log.error("Failed to destroy http content parser", e);
         }
     }
 
@@ -541,10 +644,10 @@ public class RequestOrchestrator {
         }
 
         /**
-         * 设置请求体内容解析器管理器，装配上下文时由它按内容类型解析请求体。
-         * <p>管理器由装配方建立：以缺省字符集与自定义解析器为构造参数，自定义解析器声明的
-         * 类型与内置类型冲突（或自定义之间重复声明同一类型）在管理器构造期抛出
-         * {@link IllegalArgumentException}，与本建造者无关。</p>
+         * 设置请求体内容解析器管理器，装配上下文时由它按内容类型为每请求产出解析器。
+         * <p>管理器由装配方建立：以缺省字符集与解析器工厂列表为构造参数，多个工厂
+         * 声明同一内容类型在管理器构造期抛出 {@link IllegalArgumentException}，
+         * 与本建造者无关。</p>
          *
          * @param contentParserManager 内容解析器管理器，不能为 null
          */

@@ -13,8 +13,10 @@ import top.turboweb.http.orchestrator.ExceptionHandlerManager;
 import top.turboweb.http.orchestrator.HttpCorsConfig;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
-import top.turboweb.http.orchestrator.parser.HttpContentParser;
-import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.FormContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.JsonContentParserFactory;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.router.RouteHandlerManager;
 import top.turboweb.http.router.RouteRegister;
@@ -217,10 +219,10 @@ public class HttpApplication implements ServerApplication {
          */
         private HttpCorsConfig corsConfig = null;
         /**
-         * 自定义内容解析器集合，构建期与缺省字符集一起装配成 {@link HttpContentParserManager}；
-         * 默认为空集合，此时只有内置的表单与JSON解析器生效
+         * 自定义内容解析器工厂集合，构建期与内置的表单、JSON工厂及缺省字符集一起
+         * 装配成 {@link HttpContentParserManager}；默认为空集合，此时只有内置解析器生效
          */
-        private final List<HttpContentParser> contentParsers = new ArrayList<>();
+        private final List<HttpContentParserFactory> contentParserFactories = new ArrayList<>();
         /**
          * 应用纯参数配置（在途请求数上限、session回收参数、虚拟线程限流参数等），
          * 默认为 {@link HttpConfig} 的默认值
@@ -313,15 +315,15 @@ public class HttpApplication implements ServerApplication {
         }
 
         /**
-         * 按顺序注册自定义内容解析器（构建期与缺省字符集一起装配成内容解析器管理器，
-         * 按请求头声明的Content-Type路由）；元素为null立即抛出 {@link NullPointerException}；
-         * 声明的类型与内置解析器冲突、或多个解析器声明同一类型在构建时抛出
-         * {@link IllegalArgumentException}
+         * 按顺序注册自定义内容解析器工厂（构建期与内置的表单、JSON工厂及缺省字符集一起
+         * 装配成内容解析器管理器，按请求头声明的Content-Type路由，每请求产出独占的解析器）；
+         * 元素为null立即抛出 {@link NullPointerException}；声明的类型与内置工厂冲突、
+         * 或多个工厂声明同一类型在构建时抛出 {@link IllegalArgumentException}
          */
-        public Builder contentParsers(HttpContentParser... contentParsers) {
-            this.contentParsers.addAll(
-                    Stream.of(contentParsers)
-                            .peek(parser -> Objects.requireNonNull(parser, "The content parser must not be null"))
+        public Builder contentParserFactories(HttpContentParserFactory... contentParserFactories) {
+            this.contentParserFactories.addAll(
+                    Stream.of(contentParserFactories)
+                            .peek(factory -> Objects.requireNonNull(factory, "The content parser factory must not be null"))
                             .toList()
             );
             return this;
@@ -377,7 +379,8 @@ public class HttpApplication implements ServerApplication {
          * 再串联中间件链，按限流参数创建虚拟线程资源并以资源管理器托管，资源管理器就绪后
          * 按链序初始化并锁定中间件链，未传入的组件补全默认值后按九组件装配
          * 请求编排器（缺省字符集取自 {@link HttpConfig#getDefaultCharset()}，内容解析器管理器
-         * 以同一字符集与本建造者登记的自定义解析器建立），最后装配http请求调度处理器。
+         * 以同一字符集、内置的表单与JSON解析器工厂及本建造者登记的自定义工厂建立），
+         * 最后装配http请求调度处理器。
          * 装配出的中间件链销毁适配器经托管通道登记、应用登记的自定义资源随后登记、创建的
          * 线程池执行器与传入的任务卸载执行器作为内置资源随构建传入资源管理器交给应用持有
          * （由框架随应用关闭统一释放），编排器按资源名从管理器的内置空间
@@ -438,7 +441,8 @@ public class HttpApplication implements ServerApplication {
                             Set.copyOf(this.exceptionHandlers), httpConfig.isShowExceptionStack()))
                     .sessionManagerHolder(createSessionManagerHolder())
                     .defaultCharset(httpConfig.getDefaultCharset())
-                    .contentParserManager(new HttpContentParserManager(httpConfig.getDefaultCharset(), this.contentParsers, resourceManager))
+                    .contentParserManager(new HttpContentParserManager(httpConfig.getDefaultCharset(),
+                            parserFactories(), resourceManager))
                     .build();
             OrchestrationChannelHandler schedulerHandler = OrchestrationChannelHandler.builder()
                     .orchestrator(orchestrator)
@@ -449,6 +453,20 @@ public class HttpApplication implements ServerApplication {
                     schedulerHandler,
                     resourceManager
             );
+        }
+
+        /**
+         * 汇集内容解析器工厂：内置的表单与JSON工厂在前，本建造者登记的自定义工厂在后，
+         * 供构建期装配内容解析器管理器；类型冲突由管理器在构造期按重复注册拒绝。
+         *
+         * @return 内置在前、自定义在后的解析器工厂列表
+         */
+        private List<HttpContentParserFactory> parserFactories() {
+            List<HttpContentParserFactory> factories = new ArrayList<>();
+            factories.add(new FormContentParserFactory());
+            factories.add(new JsonContentParserFactory());
+            factories.addAll(this.contentParserFactories);
+            return factories;
         }
 
         /**

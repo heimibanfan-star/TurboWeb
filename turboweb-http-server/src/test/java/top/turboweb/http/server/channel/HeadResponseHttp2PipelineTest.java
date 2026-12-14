@@ -21,7 +21,9 @@ import top.turboweb.http.orchestrator.ExceptionHandlerManager;
 import top.turboweb.http.orchestrator.HttpCorsConfig;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
-import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.FormContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.JsonContentParserFactory;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.server.ResourceNames;
 import top.turboweb.http.session.BackHoleSessionManager;
@@ -65,9 +67,11 @@ class HeadResponseHttp2PipelineTest {
         }
     }
 
-    /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源 */
-    private static ResourceProvider emptyResourceProvider() {
-        return new ResourceManager.Builder().build(new LinkedHashMap<>());
+    /** 解析器资源视图：以内置空间登记同步卸载执行器，供内置解析器工厂按名取用 */
+    private static ResourceProvider parserResourceProvider() {
+        Map<String, AutoCloseable> builtins = new LinkedHashMap<>();
+        builtins.put(ResourceNames.TASK_OFFLOAD_THREAD_POOL, Stubs.directExecutor());
+        return new ResourceManager.Builder().build(builtins);
     }
 
     /** 装配九组件齐备的真实编排器：同步微任务执行器，业务返回值由入参给定 */
@@ -81,7 +85,8 @@ class HeadResponseHttp2PipelineTest {
                 .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
                 .sessionManagerHolder(() -> new BackHoleSessionManager())
                 .defaultCharset(StandardCharsets.UTF_8)
-                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), emptyResourceProvider()))
+                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8,
+                        List.of(new FormContentParserFactory(), new JsonContentParserFactory()), parserResourceProvider()))
                 .build();
     }
 

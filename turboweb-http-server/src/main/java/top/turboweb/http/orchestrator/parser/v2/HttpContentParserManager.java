@@ -30,7 +30,8 @@ import java.util.Objects;
  * {@link HttpContentParserFactory#init(ResourceProvider)}，注入与管理器相同的资源提供者。
  *
  * <p>本管理器构造后只读，可跨请求共享、多线程并发调用；产出的解析器单请求独占。
- * 内容对象中持有资源的实现（实现 {@link AutoCloseable}）由请求编排器在请求处理结束后关闭。
+ * 资源由解析器独占持有，请求编排器在请求处理结束后统一调用 {@link HttpContentParser#destroy()} 释放；
+ * 内容对象只是数据视图，不背负释放义务。
  */
 public class HttpContentParserManager {
 

@@ -11,7 +11,6 @@ import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
 import top.turboweb.concurrent.thread.MicroTaskExecutor;
 import top.turboweb.concurrent.thread.VirtualThreadMicroTaskExecutor;
 import top.turboweb.http.connection.SequencedDataChunk;
@@ -24,9 +23,11 @@ import top.turboweb.http.orchestrator.ExceptionHandlerManager;
 import top.turboweb.http.orchestrator.HttpCorsConfig;
 import top.turboweb.http.orchestrator.RequestOrchestrator;
 import top.turboweb.http.orchestrator.ResultToMessageHandler;
-import top.turboweb.http.orchestrator.parser.HttpBodyConsumer;
-import top.turboweb.http.orchestrator.parser.HttpContentParser;
-import top.turboweb.http.orchestrator.parser.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.FormContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParser;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpContentParserManager;
+import top.turboweb.http.orchestrator.parser.v2.JsonContentParserFactory;
 import top.turboweb.http.orchestrator.writer.ResponseMessageWriter;
 import top.turboweb.http.server.ResourceNames;
 import top.turboweb.http.server.inbound.GateInboundHttpData;
@@ -36,9 +37,11 @@ import top.turboweb.serializer.JacksonJsonSerializer;
 import top.turboweb.server.application.ResourceManager;
 import top.turboweb.server.application.ResourceProvider;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -67,18 +70,20 @@ class OrchestrationChannelHandlerTest {
         }
     }
 
-    /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源 */
-    private static ResourceProvider emptyResourceProvider() {
-        return new ResourceManager.Builder().build(new LinkedHashMap<>());
+    /** 解析器资源视图：以内置空间登记同步卸载执行器，供内置解析器工厂按名取用 */
+    private static ResourceProvider parserResourceProvider() {
+        Map<String, AutoCloseable> builtins = new LinkedHashMap<>();
+        builtins.put(ResourceNames.TASK_OFFLOAD_THREAD_POOL, Stubs.directExecutor());
+        return new ResourceManager.Builder().build(builtins);
     }
 
-    /** 装配九组件齐备的真实编排器：同步微任务执行器、捕获上下文的中间件 */
+    /** 装配九组件齐备的真实编排器：同步微任务执行器、捕获上下文的中间件，内置表单与JSON工厂缺省注册 */
     private static RequestOrchestrator orchestrator(List<HttpContext> contexts) {
-        return orchestrator(contexts, List.of());
+        return orchestrator(contexts, List.of(new FormContentParserFactory(), new JsonContentParserFactory()));
     }
 
-    /** 装配九组件齐备的真实编排器：自定义解析器按入参登记，供观察聚合后的请求体 */
-    private static RequestOrchestrator orchestrator(List<HttpContext> contexts, List<HttpContentParser> parsers) {
+    /** 装配九组件齐备的真实编排器：解析器工厂按入参登记，供观察逐块交付后的请求体 */
+    private static RequestOrchestrator orchestrator(List<HttpContext> contexts, List<HttpContentParserFactory> factories) {
         return RequestOrchestrator.builder()
                 .middleware(new ContextCapturingMiddleware(contexts))
                 .resourceManager(testResourceManager(Stubs.directExecutor()))
@@ -88,7 +93,7 @@ class OrchestrationChannelHandlerTest {
                 .exceptionHandlerManager(new ExceptionHandlerManager(Set.of()))
                 .sessionManagerHolder(() -> new BackHoleSessionManager())
                 .defaultCharset(StandardCharsets.UTF_8)
-                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, parsers, emptyResourceProvider()))
+                .contentParserManager(new HttpContentParserManager(StandardCharsets.UTF_8, factories, parserResourceProvider()))
                 .build();
     }
 
@@ -208,17 +213,32 @@ class OrchestrationChannelHandlerTest {
     void carrierBodyChunksAreConsumedInParserAndReferencesReturned() {
         List<HttpContext> contexts = new ArrayList<>();
         List<String> bodies = new ArrayList<>();
-        // 自定义解析器在解析调用内取尽请求体字节，证实分块经流交付而非随整块请求给出
-        HttpContentParser capturing = new HttpContentParser() {
+        // 自定义解析器在每次消化调用内拷贝分块字节，收口时拼接，证实分块经流逐块交付而非随整块请求给出
+        HttpContentParserFactory capturing = new HttpContentParserFactory() {
             @Override
             public Set<ContentType> contentTypes() {
                 return Set.of(ContentType.create("text/plain"));
             }
 
             @Override
-            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-                bodies.add(new String(HttpBodyConsumer.readAll(body), StandardCharsets.UTF_8));
-                return "parsed";
+            public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+                return new HttpContentParser() {
+                    private final ByteArrayOutputStream collected = new ByteArrayOutputStream();
+
+                    @Override
+                    public CompletableFuture<Void> offer(ByteBuf chunk) {
+                        byte[] bytes = new byte[chunk.readableBytes()];
+                        chunk.readBytes(bytes);
+                        collected.writeBytes(bytes);
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletableFuture<Object> parse() {
+                        bodies.add(collected.toString(StandardCharsets.UTF_8));
+                        return CompletableFuture.completedFuture("parsed");
+                    }
+                };
             }
         };
         EmbeddedChannel channel = new EmbeddedChannel(
@@ -237,7 +257,7 @@ class OrchestrationChannelHandlerTest {
 
         channel.writeInbound(new SequencedRequest(1, carrier));
 
-        assertEquals(List.of("hello"), bodies, "订阅前入队的分块合并为一批交付，解析取尽后拼为完整请求体");
+        assertEquals(List.of("hello"), bodies, "订阅前入队的分块经喂入桥逐块交付，收齐后拼为完整请求体");
         assertEquals(1, contexts.size(), "载体直接进入编排，不等请求体收齐");
         assertEquals(0, head.refCnt(), "编排后释放随载体转移的请求头引用");
         assertEquals(0, first.refCnt(), "分块交付完毕即由载体归还引用");
@@ -246,25 +266,11 @@ class OrchestrationChannelHandlerTest {
     }
 
     @Test
-    void unconsumedBodyIsTerminatedAtOrchestrationEnd() {
+    void unmatchedContentTypeBodyIsTerminatedAtOrchestrationEnd() {
         List<HttpContext> contexts = new ArrayList<>();
-        List<String> bodies = new ArrayList<>();
-        // 解析器只取首批就返回：请求体未收齐也未取尽，剩余部分归编排收尾兜底
-        HttpContentParser partial = new HttpContentParser() {
-            @Override
-            public Set<ContentType> contentTypes() {
-                return Set.of(ContentType.create("text/plain"));
-            }
-
-            @Override
-            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-                byte[] firstBatch = HttpBodyConsumer.chunks(body).iterator().next();
-                bodies.add(new String(firstBatch, StandardCharsets.UTF_8));
-                return "parsed";
-            }
-        };
+        // 类型未命中降级空内容：不订阅请求体，未收齐也未取尽的分块归编排收尾兜底
         EmbeddedChannel channel = new EmbeddedChannel(
-                OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts, List.of(partial))).build());
+                OrchestrationChannelHandler.builder().orchestrator(orchestrator(contexts, List.of())).build());
 
         DefaultFullHttpRequest head = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/body");
         head.headers().set("Content-Type", "text/plain");
@@ -276,9 +282,9 @@ class OrchestrationChannelHandlerTest {
 
         channel.writeInbound(new SequencedRequest(1, carrier));
 
-        assertEquals(List.of("hel"), bodies, "解析器只消费首批即返回");
         assertEquals(1, contexts.size(), "请求体未取尽不妨碍编排完成");
-        assertEquals(0, first.refCnt(), "已交付分块由载体归还引用");
+        assertNull(contexts.get(0).message().content(), "类型未命中以无内容形态进入中间件链");
+        assertEquals(0, first.refCnt(), "未消费分块由收尾终止就地释放");
         assertEquals(0, head.refCnt(), "编排收尾归还随载体转移的请求头引用");
         assertTrue(carrier.isTerminated(), "编排收尾无条件终止请求体流");
         ByteBuf late = Unpooled.buffer().writeBytes("lo".getBytes(StandardCharsets.UTF_8));
