@@ -84,7 +84,7 @@ public final class Contexts {
             return null;
         }
         try {
-            return HttpBodyFeed.feed(parser, carrier.receiveBody());
+            return new HttpBodyFeed().feed(parser, carrier.receiveBody());
         } finally {
             parser.destroy();
         }

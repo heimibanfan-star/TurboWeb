@@ -56,7 +56,8 @@ import java.util.concurrent.CompletionException;
  * </p>
  * <p>
  * 已实现的流程：{@link #orchestrate} 在调用线程内按内容类型为本次请求建立解析器并
- * 立即订阅请求体分块热流，喂入桥以停等背压逐块交付、收齐收口产出内容对象，
+ * 立即订阅请求体分块热流，喂入桥以滑动窗口背压逐块交付（窗口装配期可配，
+ * 缺省 {@link HttpBodyFeed#DEFAULT_WINDOW} 份交付）、收齐收口产出内容对象，
  * 内容就位（或请求体失败）后再把请求提交到微任务执行器交接；
  * 任务未受理（资源耗尽、排队放弃或线程未能启动）时直接写出 HTTP 429 响应。
  * HEAD、预检与类型未命中的请求不建立解析器、不订阅请求体，内容留空直接交接。
@@ -112,10 +113,12 @@ public class RequestOrchestrator {
     private final Charset defaultCharset;
     /** 请求体内容解析器管理器：由建造者装配传入，按内容类型为每请求产出独占的解析器。 */
     private final HttpContentParserManager contentParserManager;
+    /** 请求体喂入桥：装配期按背压窗口建立，无每请求状态，跨请求共享。 */
+    private final HttpBodyFeed bodyFeed;
 
     /**
      * 由建造者装配产物，编排器对外不提供公有构造入口；
-     * 组件实例原样持有，不在本构造期建立或复制。
+     * 组件实例原样持有，CORS 处理器与喂入桥按建造者配置在本构造期建立。
      *
      * @param builder 已收集完九组件的建造者
      */
@@ -130,6 +133,7 @@ public class RequestOrchestrator {
         this.sessionManagerHolder = builder.sessionManagerHolder;
         this.defaultCharset = builder.defaultCharset;
         this.contentParserManager = builder.contentParserManager;
+        this.bodyFeed = new HttpBodyFeed(builder.bodyFeedWindow);
     }
 
     /**
@@ -143,7 +147,7 @@ public class RequestOrchestrator {
 
     /**
      * 编排请求入口：使用前先自行持有请求头引用，再取起始时刻，在调用线程内按内容类型
-     * 建立解析器并立即订阅请求体分块热流；喂入桥以停等背压逐块交付、收齐收口，
+     * 建立解析器并立即订阅请求体分块热流；喂入桥以装配期配置的窗口背压逐块交付、收齐收口，
      * 内容就位（或请求体失败）后把请求提交到微任务执行器交接，在任务线程内执行
      * {@link #doOrchestrate}。HEAD、预检与类型未命中的请求不建立解析器、不订阅请求体，
      * 内容留空直接交接。任务未受理时（资源耗尽且不允许排队、排队等待放弃或线程未能启动）
@@ -180,7 +184,7 @@ public class RequestOrchestrator {
             return;
         }
         // 订阅在调用线程建立，内容凭据落定后再交接请求，任务线程不在请求体收集期间阻塞
-        HttpBodyFeed.feedAsync(parser, carrier.receiveBody()).whenComplete((content, failure) ->
+        bodyFeed.feedAsync(parser, carrier.receiveBody()).whenComplete((content, failure) ->
                 handoff(carrier, connectSession, startTime, content, failure, parser));
     }
 
@@ -273,7 +277,7 @@ public class RequestOrchestrator {
             Throwable bodyFailure = null;
             if (parser != null) {
                 try {
-                    content = HttpBodyFeed.feed(parser, carrier.receiveBody());
+                    content = bodyFeed.feed(parser, carrier.receiveBody());
                 } catch (Throwable failure) {
                     // 请求体收集失败：原因带入编排流程，由异常处理器按类型匹配产出响应
                     bodyFailure = failure;
@@ -579,6 +583,7 @@ public class RequestOrchestrator {
 
     /**
      * {@link RequestOrchestrator} 的建造者：九个组件各一个流式配置方法，
+     * 另提供可选的请求体背压窗口配置（缺省 {@link HttpBodyFeed#DEFAULT_WINDOW}）；
      * 重复配置以最后一次为准；null 入参在配置方法即时拒绝，
      * 缺配在 {@link #build()} 拒绝且消息指名缺失组件。
      * {@link #build()} 可多次调用，产物互不影响。
@@ -594,6 +599,7 @@ public class RequestOrchestrator {
         private SessionManagerHolder sessionManagerHolder;
         private Charset defaultCharset;
         private HttpContentParserManager contentParserManager;
+        private int bodyFeedWindow = HttpBodyFeed.DEFAULT_WINDOW;
 
         /** 设置中间件链链头。 */
         public Builder middleware(Middleware middleware) {
@@ -653,6 +659,22 @@ public class RequestOrchestrator {
          */
         public Builder contentParserManager(HttpContentParserManager contentParserManager) {
             this.contentParserManager = Objects.requireNonNull(contentParserManager, "content parser manager must not be null");
+            return this;
+        }
+
+        /**
+         * 设置请求体喂入的背压窗口（交付份数）：订阅时请求窗口份，每份消化凭据
+         * 正常完成后补订一份，始终有窗口份交付在途；窗口 1 退化为停等。
+         * 可选配置，缺省 {@link HttpBodyFeed#DEFAULT_WINDOW}。
+         *
+         * @param bodyFeedWindow 背压窗口，不小于 1
+         * @throws IllegalArgumentException 当窗口小于 1 时抛出
+         */
+        public Builder bodyFeedWindow(int bodyFeedWindow) {
+            if (bodyFeedWindow < 1) {
+                throw new IllegalArgumentException("body feed window must be at least 1");
+            }
+            this.bodyFeedWindow = bodyFeedWindow;
             return this;
         }
 

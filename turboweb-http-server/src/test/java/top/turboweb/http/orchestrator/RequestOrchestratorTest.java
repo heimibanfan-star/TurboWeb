@@ -229,6 +229,16 @@ class RequestOrchestratorTest {
     }
 
     @Test
+    void bodyFeedWindowValidatedAtSetter() {
+        RequestOrchestrator.Builder builder = RequestOrchestrator.builder();
+
+        IllegalArgumentException e1 = assertThrows(IllegalArgumentException.class, () -> builder.bodyFeedWindow(0));
+        assertEquals("body feed window must be at least 1", e1.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> builder.bodyFeedWindow(-1));
+        assertSame(builder, builder.bodyFeedWindow(1));
+    }
+
+    @Test
     void missingComponentRejectedAtBuild() {
         // 每次缺配一件，build 必须指名缺失组件拒收（校验按装配次序短路，先缺先报）
         NullPointerException e1 = assertThrows(NullPointerException.class,
