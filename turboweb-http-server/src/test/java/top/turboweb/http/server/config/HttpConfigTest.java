@@ -1,5 +1,6 @@
 package top.turboweb.http.server.config;
 
+import io.netty.handler.codec.http.multipart.DefaultHttpDataFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
@@ -35,6 +36,7 @@ class HttpConfigTest {
         assertEquals(500L, config.getHttpSchedulerLimitTimeout());
         assertEquals(java.nio.charset.StandardCharsets.UTF_8, config.getDefaultCharset(), "缺省字符集默认UTF-8");
         assertEquals(HttpBodyFeed.DEFAULT_WINDOW, config.getBodyFeedWindow(), "请求体背压窗口默认取喂入桥缺省窗口");
+        assertEquals(DefaultHttpDataFactory.MINSIZE, config.getFormMinSize(), "表单落盘阈值默认取Netty数据工厂缺省值");
     }
 
     @Test
@@ -139,6 +141,17 @@ class HttpConfigTest {
     }
 
     @Test
+    @DisplayName("formMinSize 必须大于0")
+    void formMinSizeFloor() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> HttpConfig.builder().formMinSize(0L));
+        assertEquals("formMinSize must be > 0", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> HttpConfig.builder().formMinSize(-1L));
+        // 判据 `< 1`：边界 1 合法（含），与表单工厂构造器的 minSize 大于 0 校验同口径
+        assertDoesNotThrow(() -> HttpConfig.builder().formMinSize(1L));
+    }
+
+    @Test
     @DisplayName("合法参数被原样承载（每个 setter 都不得吞掉入参）")
     void validValuesAreCarried() {
         HttpConfig config = HttpConfig.builder()
@@ -152,6 +165,7 @@ class HttpConfigTest {
                 .httpSchedulerLimitCacheThread(22)
                 .httpSchedulerLimitTimeout(33L)
                 .bodyFeedWindow(6)
+                .formMinSize(2048L)
                 .build();
 
         assertEquals(12, config.getMaxInFlightResponses());
@@ -164,5 +178,6 @@ class HttpConfigTest {
         assertEquals(22, config.getHttpSchedulerLimitCacheThread());
         assertEquals(33L, config.getHttpSchedulerLimitTimeout());
         assertEquals(6, config.getBodyFeedWindow());
+        assertEquals(2048L, config.getFormMinSize());
     }
 }

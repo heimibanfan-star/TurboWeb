@@ -459,13 +459,14 @@ public class HttpApplication implements ServerApplication {
 
         /**
          * 汇集内容解析器工厂：内置的表单与JSON工厂在前，本建造者登记的自定义工厂在后，
-         * 供构建期装配内容解析器管理器；类型冲突由管理器在构造期按重复注册拒绝。
+         * 供构建期装配内容解析器管理器；表单工厂的磁盘驻留阈值取自
+         * {@link HttpConfig#getFormMinSize()}；类型冲突由管理器在构造期按重复注册拒绝。
          *
          * @return 内置在前、自定义在后的解析器工厂列表
          */
         private List<HttpContentParserFactory> parserFactories() {
             List<HttpContentParserFactory> factories = new ArrayList<>();
-            factories.add(new FormContentParserFactory());
+            factories.add(new FormContentParserFactory(httpConfig.getFormMinSize()));
             factories.add(new JsonContentParserFactory());
             factories.addAll(this.contentParserFactories);
             return factories;

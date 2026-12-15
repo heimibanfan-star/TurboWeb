@@ -1,5 +1,6 @@
 package top.turboweb.http.server.config;
 
+import io.netty.handler.codec.http.multipart.DefaultHttpDataFactory;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
@@ -10,7 +11,7 @@ import java.util.Objects;
 
 /**
  * http请求应用配置类（不可变），只包含与http请求应用相关的纯参数配置：
- * 请求串行化开关、错误页堆栈回显开关、缺省字符集、请求体背压窗口、
+ * 请求串行化开关、错误页堆栈回显开关、缺省字符集、请求体背压窗口、表单落盘阈值、
  * session回收参数与http调度器限流参数。
  * <p>
  * 协议编解码、线程、连接数等服务器层配置见 {@link ServerConfig}；
@@ -87,6 +88,12 @@ public final class HttpConfig {
      */
     private final int bodyFeedWindow;
 
+    /**
+     * 表单解析器的磁盘驻留字节阈值：上传段与长字段在阈值内驻留内存，超出的转临时文件，
+     * 由内容对象在请求处理结束时统一回收，缺省 {@link DefaultHttpDataFactory#MINSIZE}
+     */
+    private final long formMinSize;
+
     private HttpConfig(Builder builder) {
         this.maxInFlightResponses = builder.maxInFlightResponses;
         this.showExceptionStack = builder.showExceptionStack;
@@ -99,6 +106,7 @@ public final class HttpConfig {
         this.httpSchedulerLimitTimeout = builder.httpSchedulerLimitTimeout;
         this.defaultCharset = builder.defaultCharset;
         this.bodyFeedWindow = builder.bodyFeedWindow;
+        this.formMinSize = builder.formMinSize;
     }
 
     /**
@@ -152,6 +160,10 @@ public final class HttpConfig {
         return bodyFeedWindow;
     }
 
+    public long getFormMinSize() {
+        return formMinSize;
+    }
+
     /**
      * {@link HttpConfig} 的建造者，链式方法名与配置字段同名，
      * 非法参数立即抛出 {@link IllegalArgumentException}。
@@ -179,6 +191,8 @@ public final class HttpConfig {
         private Charset defaultCharset = StandardCharsets.UTF_8;
 
         private int bodyFeedWindow = HttpBodyFeed.DEFAULT_WINDOW;
+
+        private long formMinSize = DefaultHttpDataFactory.MINSIZE;
 
         private Builder() {
         }
@@ -323,6 +337,21 @@ public final class HttpConfig {
                 throw new IllegalArgumentException("bodyFeedWindow must be >= 1");
             }
             this.bodyFeedWindow = bodyFeedWindow;
+            return this;
+        }
+
+        /**
+         * 表单解析器的磁盘驻留字节阈值，必须大于0：上传段与长字段在阈值内驻留内存，
+         * 超出的转临时文件，由内容对象在请求处理结束时统一回收，
+         * 缺省 {@link DefaultHttpDataFactory#MINSIZE}
+         *
+         * @param formMinSize 磁盘驻留字节阈值，小于1立即抛出 {@link IllegalArgumentException}
+         */
+        public Builder formMinSize(long formMinSize) {
+            if (formMinSize < 1) {
+                throw new IllegalArgumentException("formMinSize must be > 0");
+            }
+            this.formMinSize = formMinSize;
             return this;
         }
 
