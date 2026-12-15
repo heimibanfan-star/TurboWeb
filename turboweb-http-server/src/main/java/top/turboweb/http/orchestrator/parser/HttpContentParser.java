@@ -1,55 +1,71 @@
 package top.turboweb.http.orchestrator.parser;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.handler.codec.http.HttpRequest;
-import reactor.core.publisher.Flux;
-import top.turboweb.http.core.ContentType;
-import top.turboweb.server.application.ResourceProvider;
 
-import java.nio.charset.Charset;
-import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
- * http内容解析器：按请求体类型把请求解析为内容对象，具体内容类型由实现定义。
+ * http内容解析器：逐块收取请求体，收齐后产出内容对象，具体内容类型由实现定义。
  *
- * <p>实现类声明自己承接的内容类型集合（一个解析器可覆盖多个类型），
- * 由 {@link HttpContentParserManager} 按请求头声明的类型路由调用。
+ * <p>解析器按请求创建、单请求独占，由 {@link HttpContentParserFactory#newParser} 产出，
+ * 实现可在实例内持有本次请求的收集状态，不要求线程安全。
+ *
+ * <p><b>调用时序：</b>调用方按分块到达顺序逐次调用 {@link #offer(ByteBuf)}，
+ * 全部交付完毕后调用一次 {@link #parse()} 取内容凭据；{@code parse} 之后不再交付分块。
+ *
+ * <p><b>背压：</b>{@code offer} 返回本块的消化凭据，调用方据此续订下一块：
+ * 同时等待的分块数即为解析器内积压的上界，调用方按自身容忍的积压量给出需求量。
+ *
+ * <p><b>资源归属：</b>解析器独占其解码状态与产出内容所依赖的资源，产出的内容对象只是数据视图、
+ * 不背负释放义务。调用方在请求处理结束或提前终止时调用 {@link #destroy()} 统一销毁；
+ * 销毁后内容视图失效，对其继续访问的后果由调用方承担。
+ *
+ * <p><b>取消收口：</b>请求体提前终止（订阅取消、连接断开）时，调用方调用 {@link #destroy()}
+ * 使解析器销毁其持有的资源并落定全部在途凭据，无需再调用 {@link #parse()}。
  */
 public interface HttpContentParser {
 
     /**
-     * 声明当前解析器支持的请求体类型。
+     * 收取一个请求体分块，返回本块消化完成的凭据。
+     * <p>分块采用借用语义，仅在本调用内有效，调用返回后由交付方释放：
+     * 实现不得 retain 分块，需留存内容须在调用内拷贝出所需字节。</p>
+     * <p>本方法在请求体的交付线程上同步调用，实现不得阻塞该线程；
+     * 耗时处理由实现自行卸载到内部工作线程。</p>
+     * <p>凭据正常完成表示本块已被消化，调用方可续订下一块；异常完成表示解析已失败，
+     * 调用方应终止请求体订阅并传播该异常。实现在每条终止路径上都须落定凭据
+     * （含内部工作线程未受理任务的情形），否则续订方将永久等待。</p>
+     * <p>{@link #parse()} 之后到达的分块不再收集，其凭据立即完成。</p>
      *
-     * @return 支持的类型集合，至少一个；集合内的 MIME 类型用于路由匹配与注册冲突判定
+     * @param chunk 请求体分块，不为 {@code null}；可读字节即本次交付的内容，可能为空块
+     * @return 本块消化完成的凭据，不为 {@code null}；解析已失败时以失败原因异常完成
      */
-    Set<ContentType> contentTypes();
+    CompletableFuture<Void> offer(ByteBuf chunk);
 
     /**
-     * 初始化解析器的资源来源。
-     * <p>
-     * 装配期调用一次，注入资源提供者供实现按需取用系统内置或自定义资源。
-     * 默认空实现，只有依赖装配期资源的解析器才需要覆写。
-     * </p>
+     * 收口输入并返回内容对象的落定凭据。
+     * <p>在全部分块交付完毕后调用一次：标记输入结束，内部尚未完成的工作收尾时落定凭据。
+     * 本调用不阻塞，可在请求体交付线程上发起；调用方自行决定阻塞等待或异步组合，
+     * 阻塞等待须在允许阻塞的线程上进行。</p>
+     * <p>解析失败时凭据以失败原因异常完成，不产出半成品内容。
+     * 请求体提前终止时改调 {@link #destroy()} 收口，不以本调用销毁资源。</p>
+     * <p>重复调用返回同一凭据，不重复收尾。</p>
      *
-     * @param resourceProvider 资源提供者，只读查询视图，不含释放操作
+     * @return 内容对象的落定凭据，不为 {@code null}；无内容可产出时凭据以 {@code null} 完成
      */
-    default void init(ResourceProvider resourceProvider) {
+    CompletableFuture<Object> parse();
+
+    /**
+     * 销毁解析器持有的资源并返回销毁完成凭据。
+     * <p>释放解析器独占管理的资源（解码状态、其归档的上传数据体等），并以取消原因落定
+     * 全部在途凭据（在队分块凭据与内容凭据），使取内容方与续订方不会永等。
+     * 本调用不阻塞，调用方自行决定阻塞等待或异步组合。</p>
+     * <p>幂等且线程安全，任意时刻可调（取内容前、收尾中、收尾后或取消时），重复调用返回同一凭据。
+     * 销毁后内容视图失效，{@link #offer(ByteBuf)} 与 {@link #parse()} 不再收集或收尾。</p>
+     * <p>无资源可释放的实现以默认空实现返回已完成凭据。</p>
+     *
+     * @return 销毁完成凭据，不为 {@code null}；资源销毁且在途凭据落定后正常完成
+     */
+    default CompletableFuture<Void> destroy() {
+        return CompletableFuture.completedFuture(null);
     }
-
-    /**
-     * 解析请求体为内容对象。
-     * <p>请求头与请求体分开给出：请求头供类型判定与编码判定取用，请求体一律从分块流取用。
-     * 头消息可能自带请求体（整块请求作为头到达），实现不得读它，否则与流交付的同一份体重复。</p>
-     * <p>请求体为单订阅热流，分块采用借用语义，仅在交付回调内有效，回调返回后由流释放，
-     * 需跨回调或跨线程持有须在回调内自行 retain 并负责后续释放。</p>
-     * <p>解析必须在本调用内完全消费请求体：编排流程在请求处理收尾时终止请求体流，
-     * 未被消费的分块随之丢弃；实现不得持有请求头引用、不得在本调用返回后延迟读取请求体。
-     * 阻塞取用分块可复用 {@link HttpBodyConsumer}，它在调用线程消费并按一次一批续订。</p>
-     *
-     * @param head           请求头，供类型与编码判定取用；请求体不从此取
-     * @param body           请求体分块流，单订阅
-     * @param defaultCharset 请求头未声明 charset 时的缺省解码编码
-     * @return 解析出的内容对象，不为 {@code null}
-     */
-    Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset);
 }

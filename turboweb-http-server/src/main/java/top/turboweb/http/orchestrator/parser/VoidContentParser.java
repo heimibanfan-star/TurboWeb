@@ -1,4 +1,4 @@
-package top.turboweb.http.orchestrator.parser.v2;
+package top.turboweb.http.orchestrator.parser;
 
 import io.netty.buffer.ByteBuf;
 

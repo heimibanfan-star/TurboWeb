@@ -1,51 +1,37 @@
 package top.turboweb.http.orchestrator.parser;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Flux;
-import top.turboweb.http.core.MultipartFile;
 import top.turboweb.http.core.ContentType;
-import top.turboweb.http.core.message.StatusLine;
-import top.turboweb.http.exception.RequestParseException;
-import top.turboweb.http.request.FormRequestMessage;
-import top.turboweb.http.testkit.Carriers;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.server.application.ResourceManager;
 import top.turboweb.server.application.ResourceProvider;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@link HttpContentParserManager} 的内容类型路由：内置解析器优先、自定义解析器次之、
- * 无匹配回落 {@code null}；以及构造期注册校验口径。
+ * {@link HttpContentParserManager} 的工厂路由与降级：命中工厂新建解析器、未命中降级空内容单例；
+ * 以及构造期注册校验与资源注入口径。
  */
 class HttpContentParserManagerTest {
-
-    /** multipart 夹具：一个普通字段 k 与一个文件字段 doc（与表单内容用例同形）。 */
-    private static final String MULTIPART_BODY =
-            "--T\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n"
-                    + "--T\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a.txt\"\r\n"
-                    + "Content-Type: text/plain\r\n\r\nhello\r\n--T--\r\n";
-
-    private static FullHttpRequest multipart() {
-        return Requests.raw(HttpMethod.POST, "/up", "multipart/form-data; boundary=T",
-                MULTIPART_BODY, StandardCharsets.UTF_8);
-    }
 
     /** 空资源管理器：解析器管理器构造所需的只读资源视图，不登记任何资源。 */
     private static ResourceProvider provider() {
@@ -56,247 +42,41 @@ class HttpContentParserManagerTest {
         return new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), provider());
     }
 
-    /** 自定义解析器测试桩：记录收到的缺省字符集与资源提供者，返回标记内容以证实路由落点。 */
-    private static final class MarkerParser implements HttpContentParser {
-        private final Set<ContentType> types;
-        private Charset seenCharset;
-        private ResourceProvider seenProvider;
+    private static FullHttpRequest xmlRequest(String contentType) {
+        return Requests.raw(HttpMethod.POST, "/x", contentType, "<a/>", StandardCharsets.UTF_8);
+    }
 
-        MarkerParser(String mimeType) {
-            this.types = Set.of(ContentType.create(mimeType));
+    /** 按请求收集分块的解析器测试桩：offer 内拷贝字节，parse 拼回字符串，实例独占请求态。 */
+    private static final class CollectingParser implements HttpContentParser {
+        private final ByteArrayOutputStream collected = new ByteArrayOutputStream();
+
+        @Override
+        public CompletableFuture<Void> offer(ByteBuf chunk) {
+            byte[] copy = new byte[chunk.readableBytes()];
+            chunk.getBytes(chunk.readerIndex(), copy);
+            collected.writeBytes(copy);
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
-        public Set<ContentType> contentTypes() {
-            return types;
-        }
-
-        @Override
-        public void init(ResourceProvider resourceProvider) {
-            this.seenProvider = resourceProvider;
-        }
-
-        @Override
-        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-            this.seenCharset = defaultCharset;
-            return new MarkerContent();
+        public CompletableFuture<Object> parse() {
+            return CompletableFuture.completedFuture(collected.toString(StandardCharsets.UTF_8));
         }
     }
 
-    private static final class MarkerContent {
-    }
-
-    @Test
-    void nullDefaultCharsetIsRejected() {
-        NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new HttpContentParserManager(null, List.of(), provider()));
-        assertEquals("defaultCharset can not be null", ex.getMessage());
-    }
-
-    @Test
-    void nullCustomParsersIsRejected() {
-        NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new HttpContentParserManager(StandardCharsets.UTF_8, null, provider()));
-        assertEquals("customParsers can not be null", ex.getMessage());
-    }
-
-    @Test
-    void nullResourceProviderIsRejected() {
-        NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), null));
-        assertEquals("resourceProvider can not be null", ex.getMessage());
-    }
-
-    @Test
-    void nullRequestIsRejected() {
-        NullPointerException ex = assertThrows(NullPointerException.class,
-                () -> manager().parse(null, Flux.empty()));
-        assertEquals("head can not be null", ex.getMessage());
-    }
-
-    @Test
-    void nullBodyIsRejected() {
-        FullHttpRequest req = Requests.postJson("/x", "{}");
-        try {
-            NullPointerException ex = assertThrows(NullPointerException.class,
-                    () -> manager().parse(req, null));
-            assertEquals("body can not be null", ex.getMessage());
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void urlencodedRequestRoutesToFormContent() {
-        FullHttpRequest req = Requests.postForm("/x", "name=alice&tag=a&tag=b");
-        try {
-            Object content = manager().parse(req, Carriers.bodyOf(req));
-            FormRequestMessage.FormData form = assertInstanceOf(FormRequestMessage.FormData.class, content);
-            assertEquals(List.of("alice"), form.formParams().get("name"));
-            assertEquals(List.of("a", "b"), form.formParams().get("tag"));
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void multipartRequestRoutesToFormContent() {
-        FullHttpRequest req = multipart();
-        try {
-            Object content = manager().parse(req, Carriers.bodyOf(req));
-            FormRequestMessage.MultipartFormData form =
-                    assertInstanceOf(FormRequestMessage.MultipartFormData.class, content);
-            List<MultipartFile> docs = form.formFiles().get("doc");
-            assertEquals(1, docs.size(), "multipart 与 urlencoded 同由表单解析器承接");
-            form.close();
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void jsonRequestRoutesToJsonContent() {
-        FullHttpRequest req = Requests.postJson("/x", "{\"a\":1}");
-        try {
-            Object content = manager().parse(req, Carriers.bodyOf(req));
-            String json = assertInstanceOf(String.class, content);
-            assertEquals("{\"a\":1}", json);
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void builtinContentsAreTheChannelTypes() {
-        FullHttpRequest formReq = Requests.postForm("/x", "k=v");
-        FullHttpRequest multipartReq = multipart();
-        FullHttpRequest jsonReq = Requests.postJson("/x", "{}");
-        try {
-            assertInstanceOf(FormRequestMessage.FormData.class,
-                    manager().parse(formReq, Carriers.bodyOf(formReq)),
-                    "表单渠道就是内置表单内容类，取数方按具体类认领");
-            FormRequestMessage.MultipartFormData multipart = assertInstanceOf(
-                    FormRequestMessage.MultipartFormData.class,
-                    manager().parse(multipartReq, Carriers.bodyOf(multipartReq)));
-            assertInstanceOf(AutoCloseable.class, multipart,
-                    "持有解码器的多部分表单内容实现 AutoCloseable 进入统一关闭通道");
-            multipart.close();
-            assertInstanceOf(String.class, manager().parse(jsonReq, Carriers.bodyOf(jsonReq)),
-                    "JSON 渠道产出内置解析器解析的字符串");
-        } finally {
-            Requests.release(formReq);
-            Requests.release(multipartReq);
-            Requests.release(jsonReq);
-        }
-    }
-
-    @Test
-    void jsonDecodedWithManagerDefaultCharsetWhenHeaderOmitsIt() {
-        // 头不带 charset 段：体字节按 GBK 写入，管理器缺省字符集给 GBK，解析须按缺省解码
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/json",
-                "{\"n\":\"张三\"}", Charset.forName("GBK"));
-        try {
-            HttpContentParserManager gbkManager =
-                    new HttpContentParserManager(Charset.forName("GBK"), List.of(), provider());
-            assertEquals("{\"n\":\"张三\"}",
-                    assertInstanceOf(String.class, gbkManager.parse(req, Carriers.bodyOf(req))));
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void unsupportedDeclaredTypeFallsBackToNull() {
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "text/plain; charset=UTF-8",
-                "hello", StandardCharsets.UTF_8);
-        try {
-            assertNull(manager().parse(req, Carriers.bodyOf(req)), "无匹配解析器的声明类型回落 null，编码段不参与路由");
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void missingContentTypeFallsBackToNull() {
-        FullHttpRequest req = Requests.get("/x");
-        try {
-            assertNull(manager().parse(req, Carriers.bodyOf(req)), "无 Content-Type 头时回落 null");
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void builtinMatchingIgnoresCase() {
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "APPLICATION/JSON",
-                "{\"a\":1}", StandardCharsets.UTF_8);
-        try {
-            assertInstanceOf(String.class, manager().parse(req, Carriers.bodyOf(req)));
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void customParserRoutesByNormalizedType() {
-        MarkerParser parser = new MarkerParser("Application/XML");
-        HttpContentParserManager manager =
-                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(parser), provider());
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "APPLICATION/XML",
-                "<a/>", StandardCharsets.UTF_8);
-        try {
-            assertInstanceOf(MarkerContent.class, manager.parse(req, Carriers.bodyOf(req)),
-                    "注册键与请求头均按转小写归一后匹配");
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void customParserReceivesManagerDefaultCharset() {
-        MarkerParser parser = new MarkerParser("application/xml");
-        ResourceProvider resourceProvider = provider();
-        HttpContentParserManager manager =
-                new HttpContentParserManager(Charset.forName("GBK"), List.of(parser), resourceProvider);
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
-                "<a/>", StandardCharsets.UTF_8);
-        try {
-            manager.parse(req, Carriers.bodyOf(req));
-            assertEquals(Charset.forName("GBK"), parser.seenCharset,
-                    "管理器把装配期缺省字符集透传给自定义解析器");
-            assertSame(resourceProvider, parser.seenProvider,
-                    "管理器把构造期资源提供者注入自定义解析器");
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void customParserConflictingWithBuiltinIsRejected() {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> new HttpContentParserManager(StandardCharsets.UTF_8,
-                        List.of(new MarkerParser("application/json")), provider()));
-        assertEquals("custom parser content type application/json conflicts with builtin parser",
-                ex.getMessage());
-    }
-
-    @Test
-    void duplicateCustomParsersAreRejected() {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> new HttpContentParserManager(StandardCharsets.UTF_8,
-                        List.of(new MarkerParser("application/xml"), new MarkerParser("APPLICATION/XML")), provider()));
-        assertEquals("duplicate custom parser for content type application/xml", ex.getMessage());
-    }
-
-    /** 记录初始化次数、收到的资源提供者与跨解析器的初始化次序。 */
-    private static class InitRecordingParser implements HttpContentParser {
+    /** 工厂测试桩：记录初始化次数、次序、资源提供者，以及每次创建收到的请求头与缺省字符集。 */
+    private static class RecordingFactory implements HttpContentParserFactory {
         private final Set<ContentType> types;
         private final String name;
         private final List<String> order;
-        private ResourceProvider seenProvider;
-        private int initCount;
+        ResourceProvider seenProvider;
+        int initCount;
+        int newParserCount;
+        HttpRequest seenHead;
+        Charset seenCharset;
+        HttpContentParser lastParser;
 
-        InitRecordingParser(String mimeType, String name, List<String> order) {
+        RecordingFactory(String mimeType, String name, List<String> order) {
             this.types = Set.of(ContentType.create(mimeType));
             this.name = name;
             this.order = order;
@@ -315,30 +95,202 @@ class HttpContentParserManagerTest {
         }
 
         @Override
-        public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-            return new MarkerContent();
+        public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+            this.newParserCount++;
+            this.seenHead = head;
+            this.seenCharset = defaultCharset;
+            this.lastParser = new CollectingParser();
+            return this.lastParser;
+        }
+    }
+
+    private static RecordingFactory xmlFactory() {
+        return new RecordingFactory("application/xml", "xml", new ArrayList<>());
+    }
+
+    @Test
+    void nullDefaultCharsetIsRejected() {
+        NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new HttpContentParserManager(null, List.of(), provider()));
+        assertEquals("defaultCharset can not be null", ex.getMessage());
+    }
+
+    @Test
+    void nullParserFactoriesIsRejected() {
+        NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, null, provider()));
+        assertEquals("parserFactories can not be null", ex.getMessage());
+    }
+
+    @Test
+    void nullResourceProviderIsRejected() {
+        NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(), null));
+        assertEquals("resourceProvider can not be null", ex.getMessage());
+    }
+
+    @Test
+    void nullRequestIsRejected() {
+        NullPointerException ex = assertThrows(NullPointerException.class, () -> manager().newParser(null));
+        assertEquals("head can not be null", ex.getMessage());
+    }
+
+    @Test
+    void missingContentTypeFallsBackToVoidParser() {
+        FullHttpRequest req = Requests.get("/x");
+        try {
+            assertSame(VoidContentParser.INSTANCE, manager().newParser(req), "无 Content-Type 头时降级空内容");
+        } finally {
+            Requests.release(req);
         }
     }
 
     @Test
-    void initInjectsProviderIntoCustomParsersInRegistrationOrder() {
+    void unsupportedTypeFallsBackToVoidParser() {
+        RecordingFactory factory = xmlFactory();
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(factory), provider());
+        FullHttpRequest req = xmlRequest("text/plain; charset=UTF-8");
+        try {
+            assertSame(VoidContentParser.INSTANCE, manager.newParser(req), "无工厂承接的声明类型降级空内容");
+            assertEquals(0, factory.newParserCount, "未命中的工厂不被调用");
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void fallbackSharesOneVoidInstanceAcrossRequests() {
+        HttpContentParserManager manager = manager();
+        FullHttpRequest first = Requests.get("/a");
+        FullHttpRequest second = xmlRequest("text/plain");
+        try {
+            assertSame(manager.newParser(first), manager.newParser(second),
+                    "降级解析器无请求态，跨请求共用单例");
+        } finally {
+            Requests.release(first);
+            Requests.release(second);
+        }
+    }
+
+    @Test
+    void declaredTypeRoutesToRegisteredFactory() {
+        RecordingFactory factory = xmlFactory();
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(factory), provider());
+        FullHttpRequest req = xmlRequest("application/xml");
+        try {
+            HttpContentParser parser = manager.newParser(req);
+            assertSame(factory.lastParser, parser, "命中工厂的产出原样返回");
+            assertEquals(1, factory.newParserCount);
+            assertSame(req, factory.seenHead, "请求头原样透传给工厂");
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void routingIgnoresCaseOnBothSides() {
+        RecordingFactory factory = new RecordingFactory("Application/XML", "xml", new ArrayList<>());
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(factory), provider());
+        FullHttpRequest req = xmlRequest("APPLICATION/XML");
+        try {
+            HttpContentParser parser = manager.newParser(req);
+            assertSame(factory.lastParser, parser, "注册键与请求头均按转小写归一后匹配");
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void charsetSegmentDoesNotParticipateInRouting() {
+        RecordingFactory factory = xmlFactory();
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(factory), provider());
+        FullHttpRequest req = xmlRequest("application/xml; charset=UTF-8");
+        try {
+            HttpContentParser parser = manager.newParser(req);
+            assertSame(factory.lastParser, parser, "编码段不参与路由");
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void factoryReceivesManagerDefaultCharset() {
+        RecordingFactory factory = xmlFactory();
+        HttpContentParserManager manager =
+                new HttpContentParserManager(Charset.forName("GBK"), List.of(factory), provider());
+        FullHttpRequest req = xmlRequest("application/xml");
+        try {
+            manager.newParser(req);
+            assertEquals(Charset.forName("GBK"), factory.seenCharset, "装配期缺省字符集透传给命中的工厂");
+        } finally {
+            Requests.release(req);
+        }
+    }
+
+    @Test
+    void eachRequestGetsItsOwnParser() {
+        RecordingFactory factory = xmlFactory();
+        HttpContentParserManager manager =
+                new HttpContentParserManager(StandardCharsets.UTF_8, List.of(factory), provider());
+        FullHttpRequest first = xmlRequest("application/xml");
+        FullHttpRequest second = xmlRequest("application/xml");
+        try {
+            HttpContentParser firstParser = manager.newParser(first);
+            HttpContentParser secondParser = manager.newParser(second);
+
+            assertNotSame(firstParser, secondParser, "解析器每请求新建，请求态不跨请求共享");
+            assertEquals(2, factory.newParserCount, "每次请求都向工厂要一次解析器");
+
+            ByteBuf firstChunk = Unpooled.wrappedBuffer("one".getBytes(StandardCharsets.UTF_8));
+            ByteBuf secondChunk = Unpooled.wrappedBuffer("two".getBytes(StandardCharsets.UTF_8));
+            try {
+                firstParser.offer(firstChunk);
+                secondParser.offer(secondChunk);
+                assertEquals("one", firstParser.parse().join(), "先到的请求只收自己的分块");
+                assertEquals("two", secondParser.parse().join(), "后到的请求不受前一请求残留影响");
+            } finally {
+                firstChunk.release();
+                secondChunk.release();
+            }
+        } finally {
+            Requests.release(first);
+            Requests.release(second);
+        }
+    }
+
+    @Test
+    void duplicateFactoriesAreRejected() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8,
+                        List.of(new RecordingFactory("application/xml", "first", new ArrayList<>()),
+                                new RecordingFactory("APPLICATION/XML", "second", new ArrayList<>())),
+                        provider()));
+        assertEquals("duplicate parser factory for content type application/xml", ex.getMessage());
+    }
+
+    @Test
+    void initInjectsProviderIntoFactoriesInRegistrationOrder() {
         ResourceProvider resourceProvider = provider();
         List<String> order = new ArrayList<>();
-        InitRecordingParser first = new InitRecordingParser("application/one", "first", order);
-        InitRecordingParser second = new InitRecordingParser("application/two", "second", order);
+        RecordingFactory first = new RecordingFactory("application/one", "first", order);
+        RecordingFactory second = new RecordingFactory("application/two", "second", order);
 
         new HttpContentParserManager(StandardCharsets.UTF_8, List.of(first, second), resourceProvider);
 
-        assertEquals(List.of("first", "second"), order, "自定义解析器按传入顺序初始化");
-        assertSame(resourceProvider, first.seenProvider, "解析器收到管理器构造时的资源提供者");
-        assertSame(resourceProvider, second.seenProvider, "每个解析器收到同一资源提供者");
-        assertEquals(1, first.initCount, "每个解析器恰初始化一次");
-        assertEquals(1, second.initCount, "每个解析器恰初始化一次");
+        assertEquals(List.of("first", "second"), order, "工厂按传入顺序初始化");
+        assertSame(resourceProvider, first.seenProvider, "工厂收到管理器构造时的资源提供者");
+        assertSame(resourceProvider, second.seenProvider, "每个工厂收到同一资源提供者");
+        assertEquals(1, first.initCount, "每个工厂恰初始化一次");
+        assertEquals(1, second.initCount, "每个工厂恰初始化一次");
     }
 
     @Test
     void initFailureFailsConstruction() {
-        InitRecordingParser failing = new InitRecordingParser("application/one", "failing", new ArrayList<>()) {
+        RecordingFactory failing = new RecordingFactory("application/one", "failing", new ArrayList<>()) {
             @Override
             public void init(ResourceProvider resourceProvider) {
                 super.init(resourceProvider);
@@ -349,82 +301,92 @@ class HttpContentParserManagerTest {
         IllegalStateException ex = assertThrows(IllegalStateException.class,
                 () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(failing), provider()));
 
-        assertEquals("init boom", ex.getMessage(), "解析器初始化异常原样传播，构造失败");
+        assertEquals("init boom", ex.getMessage(), "工厂初始化异常原样传播，构造失败");
     }
 
     @Test
-    void registrationFailureSkipsParserInitialization() {
+    void registrationFailureSkipsFactoryInitialization() {
         List<String> order = new ArrayList<>();
-        InitRecordingParser conflicting = new InitRecordingParser("application/json", "conflicting", order);
+        RecordingFactory first = new RecordingFactory("application/xml", "first", order);
+        RecordingFactory second = new RecordingFactory("application/xml", "second", order);
 
         assertThrows(IllegalArgumentException.class,
-                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(conflicting), provider()));
+                () -> new HttpContentParserManager(StandardCharsets.UTF_8, List.of(first, second), provider()));
 
-        assertTrue(order.isEmpty(), "注册校验失败时不调用任何解析器的初始化");
-        assertEquals(0, conflicting.initCount, "冲突解析器未被初始化");
+        assertTrue(order.isEmpty(), "注册校验失败时不调用任何工厂的初始化");
+        assertEquals(0, first.initCount, "先注册的工厂也未被初始化");
     }
 
     @Test
-    void invalidJsonBodyPropagatesParseException() {
-        FullHttpRequest req = Requests.postJson("/x", "not-a-json");
-        try {
-            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager().parse(req, Carriers.bodyOf(req)));
-            assertEquals("The request body is not a valid json", ex.getMessage());
-        } finally {
-            Requests.release(req);
-        }
-    }
-
-    @Test
-    void customParserFailurePropagatesWithoutFallback() {
-        // 命中自定义解析器后其解析异常原样传播，不回落 null 兜底
-        HttpContentParser failing = new HttpContentParser() {
+    void factoryCreationFailurePropagatesWithoutFallback() {
+        HttpContentParserFactory failing = new HttpContentParserFactory() {
             @Override
             public Set<ContentType> contentTypes() {
                 return Set.of(ContentType.create("application/xml"));
             }
 
             @Override
-            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-                throw new RequestParseException("custom boom", StatusLine.BAD_REQUEST);
+            public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+                throw new IllegalStateException("newParser boom");
             }
         };
         HttpContentParserManager manager =
                 new HttpContentParserManager(StandardCharsets.UTF_8, List.of(failing), provider());
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
-                "<a/>", StandardCharsets.UTF_8);
+        FullHttpRequest req = xmlRequest("application/xml");
         try {
-            RequestParseException ex = assertThrows(RequestParseException.class, () -> manager.parse(req, Carriers.bodyOf(req)));
-            assertEquals("custom boom", ex.getMessage());
-            assertEquals(StatusLine.BAD_REQUEST, ex.getStatus());
+            IllegalStateException ex = assertThrows(IllegalStateException.class, () -> manager.newParser(req));
+            assertEquals("newParser boom", ex.getMessage(), "命中工厂后创建失败原样传播，不降级空内容");
         } finally {
             Requests.release(req);
         }
     }
 
     @Test
-    void defaultInitIsNoOpAndParserStillRoutes() {
-        // 未覆写 init 的解析器以接口默认空实现完成装配，路由与解析不受影响
-        HttpContentParser minimal = new HttpContentParser() {
+    void defaultInitIsNoOpAndFactoryStillRoutes() {
+        // 未覆写 init 的工厂以接口默认空实现完成装配，路由与创建不受影响
+        HttpContentParserFactory minimal = new HttpContentParserFactory() {
             @Override
             public Set<ContentType> contentTypes() {
                 return Set.of(ContentType.create("application/xml"));
             }
 
             @Override
-            public Object parse(HttpRequest head, Flux<ByteBuf> body, Charset defaultCharset) {
-                return new MarkerContent();
+            public HttpContentParser newParser(HttpRequest head, Charset defaultCharset) {
+                return new CollectingParser();
             }
         };
         HttpContentParserManager manager =
                 new HttpContentParserManager(StandardCharsets.UTF_8, List.of(minimal), provider());
-        FullHttpRequest req = Requests.raw(HttpMethod.POST, "/x", "application/xml",
-                "<a/>", StandardCharsets.UTF_8);
+        FullHttpRequest req = xmlRequest("application/xml");
         try {
-            assertInstanceOf(MarkerContent.class, manager.parse(req, Carriers.bodyOf(req)));
+            HttpContentParser parser = manager.newParser(req);
+            ByteBuf chunk = Unpooled.wrappedBuffer("<a/>".getBytes(StandardCharsets.UTF_8));
+            try {
+                parser.offer(chunk);
+                assertEquals("<a/>", parser.parse().join());
+            } finally {
+                chunk.release();
+            }
         } finally {
             Requests.release(req);
         }
     }
 
+    @Test
+    void voidFallbackProducesNoContent() {
+        FullHttpRequest req = Requests.get("/x");
+        try {
+            HttpContentParser parser = manager().newParser(req);
+            ByteBuf chunk = Unpooled.wrappedBuffer("ignored".getBytes(StandardCharsets.UTF_8));
+            try {
+                parser.offer(chunk);
+                assertNull(parser.parse().join(), "降级路径不产出内容");
+                assertEquals(1, chunk.refCnt(), "降级路径不持有分块");
+            } finally {
+                chunk.release();
+            }
+        } finally {
+            Requests.release(req);
+        }
+    }
 }

@@ -3,7 +3,7 @@ package top.turboweb.http.server.config;
 import io.netty.handler.codec.http.multipart.DefaultHttpDataFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
+import top.turboweb.http.orchestrator.parser.HttpBodyFeed;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;

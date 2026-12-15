@@ -12,11 +12,9 @@ import top.turboweb.http.core.message.RequestTarget;
 import top.turboweb.http.core.MultipartFile;
 import top.turboweb.http.core.message.RequestLine;
 import top.turboweb.http.context.HttpContext;
-import top.turboweb.http.orchestrator.parser.FormContentParser;
-import top.turboweb.http.orchestrator.parser.JsonContentParser;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.request.JsonRequestMessage;
-import top.turboweb.http.testkit.Carriers;
+import top.turboweb.http.testkit.Contexts;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.connection.HttpConnection;
 import top.turboweb.http.cookie.HttpCookie;
@@ -51,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>L1 说明：`doParse` 只吃反射参数，无需上下文；`bindParameter` 需要
  * {@link HttpContext}，而它是接口 —— 用 {@link Proxy} 手写记录型替身（spec §2.2 排除 Mockito），
  * 不起 socket、不碰线程。表单与 JSON 通道的取数认内置内容具体类，相应内容以轻量请求夹具
- * 真解析产出（构造期即完成解析，请求随解析返回释放）；其余通道仍只投喂内存对象。
+ * 真解析产出（经夹具喂入解析并销毁解析器，请求随解析返回释放）；其余通道仍只投喂内存对象。
  * bean 绑定通道由绑定器直调传入的 json 序列化器完成，本类用记录型序列化器钉调用与入料，
  * 折叠与反序列化语义以真 Jackson 序列化器端到端钉住。
  */
@@ -335,8 +333,7 @@ class ParamInfoParsersTest {
     private static FormRequestMessage.FormData formContentOf(String urlencoded) {
         FullHttpRequest request = Requests.postForm("/fixture", urlencoded);
         try {
-            return (FormRequestMessage.FormData) new FormContentParser()
-                    .parse(request, Carriers.bodyOf(request), StandardCharsets.UTF_8);
+            return (FormRequestMessage.FormData) Contexts.content(request, StandardCharsets.UTF_8);
         } finally {
             Requests.release(request);
         }
@@ -354,8 +351,7 @@ class ParamInfoParsersTest {
         FullHttpRequest request = Requests.raw(HttpMethod.POST, "/fixture",
                 "multipart/form-data; boundary=B", body.toString(), StandardCharsets.UTF_8);
         try {
-            return (FormRequestMessage.MultipartFormData) new FormContentParser()
-                    .parse(request, Carriers.bodyOf(request), StandardCharsets.UTF_8);
+            return (FormRequestMessage.MultipartFormData) Contexts.content(request, StandardCharsets.UTF_8);
         } finally {
             Requests.release(request);
         }
@@ -365,8 +361,7 @@ class ParamInfoParsersTest {
     private static String jsonContentOf(String jsonBody) {
         FullHttpRequest request = Requests.postJson("/fixture", jsonBody);
         try {
-            return (String) new JsonContentParser()
-                    .parse(request, Carriers.bodyOf(request), StandardCharsets.UTF_8);
+            return (String) Contexts.content(request, StandardCharsets.UTF_8);
         } finally {
             Requests.release(request);
         }

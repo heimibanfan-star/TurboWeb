@@ -3,7 +3,7 @@ package top.turboweb.http.server.config;
 import io.netty.handler.codec.http.multipart.DefaultHttpDataFactory;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
-import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
+import top.turboweb.http.orchestrator.parser.HttpBodyFeed;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;

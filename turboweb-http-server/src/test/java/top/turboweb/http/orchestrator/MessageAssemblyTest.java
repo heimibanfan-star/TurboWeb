@@ -4,11 +4,9 @@ import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
 import org.junit.jupiter.api.Test;
 import top.turboweb.http.core.message.VoidRequestMessage;
-import top.turboweb.http.orchestrator.parser.FormContentParser;
-import top.turboweb.http.orchestrator.parser.JsonContentParser;
 import top.turboweb.http.request.FormRequestMessage;
 import top.turboweb.http.request.JsonRequestMessage;
-import top.turboweb.http.testkit.Carriers;
+import top.turboweb.http.testkit.Contexts;
 import top.turboweb.http.testkit.Requests;
 import top.turboweb.http.core.message.HttpRequestMethod;
 import top.turboweb.http.core.message.HttpRequestMessage;
@@ -158,15 +156,15 @@ class MessageAssemblyTest {
     }
 
     @Test
-    void builtinContentDispatchesToTypedMessages() throws Exception {
+    void builtinContentDispatchesToTypedMessages() {
         FullHttpRequest json = Requests.postJson("/x", "{}");
         FullHttpRequest form = Requests.postForm("/x", "a=1");
         try {
-            Object jsonData = new JsonContentParser().parse(json, Carriers.bodyOf(json), StandardCharsets.UTF_8);
+            Object jsonData = Contexts.content(json, StandardCharsets.UTF_8);
             assertInstanceOf(JsonRequestMessage.class,
                     RequestOrchestrator.assembleMessage(json, jsonData, StandardCharsets.UTF_8),
                     "内置 JSON 内容装配为 JSON 请求消息");
-            Object formData = new FormContentParser().parse(form, Carriers.bodyOf(form), StandardCharsets.UTF_8);
+            Object formData = Contexts.content(form, StandardCharsets.UTF_8);
             assertInstanceOf(FormRequestMessage.class,
                     RequestOrchestrator.assembleMessage(form, formData, StandardCharsets.UTF_8),
                     "内置表单内容装配为表单请求消息");
