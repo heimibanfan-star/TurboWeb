@@ -977,7 +977,7 @@ class RequestOrchestratorTest {
 
     @Test
     void parserDestroyedWhenMessageAssemblyFails() {
-        // 装配边界的钉：内容产出后请求消息装配失败，解析器仍由装配方法就地销毁，不随异常逃逸；
+        // 装配边界的钉：内容产出后请求消息装配失败，解析器仍由提交边界收尾销毁，不随异常逃逸；
         // 失败点在会话初始化之前，会话收尾分支不进入
         EmbeddedChannel channel = new EmbeddedChannel();
         DestroyProbeParser probe = new DestroyProbeParser("probe-content");
@@ -990,11 +990,135 @@ class RequestOrchestratorTest {
 
         orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
 
-        assertTrue(probe.destroyed, "装配中途失败时解析器仍由装配方法就地销毁");
+        assertTrue(probe.destroyed, "装配中途失败时解析器仍由提交边界收尾销毁");
         assertEquals(1, request.refCnt(), "装配失败不改变请求引用归还时机");
         request.release();
         assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
                 "装配异常与链内异常同径落兜底页");
+        drainOutbound(channel);
+    }
+
+    @Test
+    void parserDestroyedWhenSessionManagerHolderThrows() {
+        // 提交边界销毁的钉：会话管理器获取在进入中间件链前抛出，链收尾从未进入，
+        // 任务以已执行收尾，解析器由收尾回调销毁，不随异常逃逸
+        EmbeddedChannel channel = new EmbeddedChannel();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
+        RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager)
+                .resourceManager(testResourceManager(new InlineMicroTaskExecutor()))
+                .sessionManagerHolder(() -> {
+                    throw new IllegalStateException("holder boom");
+                })
+                .build();
+        FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
+        GateInboundHttpData carrier = Carriers.of(request);
+
+        orchestrator.orchestrate(carrier, new SequencedHttpConnection(channel, 1));
+
+        assertEquals(1, probe.destroyCount.get(), "链前异常时解析器由提交收尾恰好销毁一次");
+        assertTrue(carrier.isTerminated(), "链前异常路径收尾同样终止请求体流");
+        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
+                "链前异常与链内异常同径落兜底页");
+        assertEquals(1, request.refCnt(), "收尾只归还编排器自持的引用");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void parserDestroyedWhenSafeScopeThrowsBeforeChain() {
+        // 提交边界销毁的钉：会话安全作用域在调用链回调前抛出（作用域自身失败），
+        // 链收尾从未进入，解析器仍由提交收尾销毁
+        EmbeddedChannel channel = new EmbeddedChannel();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
+        SessionManager throwingScope = new ScopeRecordingSessionManager(new ArrayList<>()) {
+            @Override
+            public <T> T sessionSafeScope(Function<SessionManager, T> action) {
+                throw new IllegalStateException("scope boom");
+            }
+        };
+        RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager)
+                .resourceManager(testResourceManager(new InlineMicroTaskExecutor()))
+                .sessionManagerHolder(() -> throwingScope)
+                .build();
+        FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
+
+        orchestrator.orchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
+
+        assertEquals(1, probe.destroyCount.get(), "作用域进链前抛出时解析器仍由提交收尾恰好销毁一次");
+        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
+                "作用域异常与链内异常同径落兜底页");
+        assertEquals(1, request.refCnt(), "收尾只归还编排器自持的引用");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void parserDestroyedExactlyOnceOnCompletedTask() {
+        // 正常路径的钉：任务执行完毕收尾销毁解析器恰好一次，链内不再重复销毁
+        EmbeddedChannel channel = new EmbeddedChannel();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
+        RequestOrchestrator orchestrator = builderWith(new FixedResultMiddleware("ok"), parserManager)
+                .resourceManager(testResourceManager(new InlineMicroTaskExecutor()))
+                .build();
+        FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
+
+        orchestrator.orchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
+
+        assertEquals(1, probe.destroyCount.get(), "执行完毕收尾销毁恰好一次");
+        assertEquals(HttpResponseStatus.OK, readHead(channel).getStatus());
+        assertEquals(1, request.refCnt(), "收尾只归还编排器自持的引用");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void parserDestroyedOnRejectedSubmission() {
+        // 未受理路径的钉：任务不执行，解析器由未受理收尾销毁后写出 429
+        EmbeddedChannel channel = new EmbeddedChannel();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
+        RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager)
+                .resourceManager(testResourceManager(new ThrowingVirtualThreadMicroTaskExecutor()))
+                .build();
+        FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
+
+        orchestrator.orchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
+
+        assertEquals(1, probe.destroyCount.get(), "未受理收尾销毁解析器恰好一次");
+        assertEquals(HttpResponseStatus.TOO_MANY_REQUESTS, readHead(channel).getStatus(), "未受理写出 429");
+        assertEquals(1, request.refCnt(), "收尾只归还编排器自持的引用");
+        request.release();
+        drainOutbound(channel);
+    }
+
+    @Test
+    void parserDestroyedWhenSessionManagerHolderThrowsOnSyncPath() {
+        // 同步驱动变体的钉：链前异常时解析器由公开重载的收尾销毁，与异步收尾回调同语义
+        EmbeddedChannel channel = new EmbeddedChannel();
+        DestroyProbeParser probe = new DestroyProbeParser("probe-content");
+        HttpContentParserManager parserManager = new HttpContentParserManager(StandardCharsets.UTF_8,
+                List.of(new DestroyProbeParserFactory(probe)), parserResourceProvider());
+        RequestOrchestrator orchestrator = builderWith(new NoopMiddleware(), parserManager)
+                .sessionManagerHolder(() -> {
+                    throw new IllegalStateException("holder boom");
+                })
+                .build();
+        FullHttpRequest request = Requests.raw(HttpMethod.GET, "/x", "x-test/probe", "body", StandardCharsets.UTF_8);
+
+        orchestrator.doOrchestrate(Carriers.of(request), new SequencedHttpConnection(channel, 1));
+
+        assertEquals(1, probe.destroyCount.get(), "同步路链前异常时解析器由入口收尾恰好销毁一次");
+        assertEquals(HttpResponseStatus.INTERNAL_SERVER_ERROR, readHead(channel).getStatus(),
+                "链前异常与链内异常同径落兜底页");
+        assertEquals(1, request.refCnt(), "收尾只归还编排器自持的引用");
+        request.release();
         drainOutbound(channel);
     }
 
@@ -1200,6 +1324,18 @@ class RequestOrchestratorTest {
         }
     }
 
+    /** 同步微任务执行器：任务在调用线程跑完后以已执行收尾，使异步提交路径可同步断言。 */
+    private static final class InlineMicroTaskExecutor implements MicroTaskExecutor {
+        @Override
+        public void submit(Runnable task, FinallyHandler finallyHandler) {
+            try {
+                task.run();
+            } finally {
+                finallyHandler.onFinally(new FinallySignal(FinallySignal.CallbackThread.WORKER, FinallyType.EXECUTED));
+            }
+        }
+    }
+
     /** 提交即失败的虚拟线程资源：模拟线程创建失败，任务不执行，收尾以未受理情形触发后抛出。 */
     private static final class ThrowingVirtualThreadMicroTaskExecutor extends VirtualThreadMicroTaskExecutor {
         ThrowingVirtualThreadMicroTaskExecutor() {
@@ -1239,10 +1375,11 @@ class RequestOrchestratorTest {
         }
     }
 
-    /** 销毁探针解析器：恒产出给定内容对象，记录 destroy 是否被触发，供销毁时机钉用例观测。 */
+    /** 销毁探针解析器：恒产出给定内容对象，记录 destroy 触发与次数，供销毁时机与恰好一次钉用例观测。 */
     private static final class DestroyProbeParser implements HttpContentParser {
         private final Object produced;
         private boolean destroyed;
+        private final AtomicInteger destroyCount = new AtomicInteger();
 
         DestroyProbeParser(Object produced) {
             this.produced = produced;
@@ -1261,6 +1398,7 @@ class RequestOrchestratorTest {
         @Override
         public CompletableFuture<Void> destroy() {
             destroyed = true;
+            destroyCount.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
     }
