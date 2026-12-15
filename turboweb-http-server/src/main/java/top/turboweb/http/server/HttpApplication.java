@@ -378,7 +378,8 @@ public class HttpApplication implements ServerApplication {
          * 构建应用：先以本建造者的 json 序列化器生产路由处理器管理器（未挂登记表则无路由），
          * 再串联中间件链，按限流参数创建虚拟线程资源并以资源管理器托管，资源管理器就绪后
          * 按链序初始化并锁定中间件链，未传入的组件补全默认值后按九组件装配
-         * 请求编排器（缺省字符集取自 {@link HttpConfig#getDefaultCharset()}，内容解析器管理器
+         * 请求编排器（缺省字符集取自 {@link HttpConfig#getDefaultCharset()}，请求体背压窗口
+         * 取自 {@link HttpConfig#getBodyFeedWindow()}，内容解析器管理器
          * 以同一字符集、内置的表单与JSON解析器工厂及本建造者登记的自定义工厂建立），
          * 最后装配http请求调度处理器。
          * 装配出的中间件链销毁适配器经托管通道登记、应用登记的自定义资源随后登记、创建的
@@ -441,6 +442,7 @@ public class HttpApplication implements ServerApplication {
                             Set.copyOf(this.exceptionHandlers), httpConfig.isShowExceptionStack()))
                     .sessionManagerHolder(createSessionManagerHolder())
                     .defaultCharset(httpConfig.getDefaultCharset())
+                    .bodyFeedWindow(httpConfig.getBodyFeedWindow())
                     .contentParserManager(new HttpContentParserManager(httpConfig.getDefaultCharset(),
                             parserFactories(), resourceManager))
                     .build();

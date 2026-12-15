@@ -2,6 +2,7 @@ package top.turboweb.http.server.config;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,6 +34,7 @@ class HttpConfigTest {
         assertEquals(2000, config.getHttpSchedulerLimitCacheThread());
         assertEquals(500L, config.getHttpSchedulerLimitTimeout());
         assertEquals(java.nio.charset.StandardCharsets.UTF_8, config.getDefaultCharset(), "缺省字符集默认UTF-8");
+        assertEquals(HttpBodyFeed.DEFAULT_WINDOW, config.getBodyFeedWindow(), "请求体背压窗口默认取喂入桥缺省窗口");
     }
 
     @Test
@@ -126,6 +128,17 @@ class HttpConfigTest {
     }
 
     @Test
+    @DisplayName("bodyFeedWindow 必须大于等于1")
+    void bodyFeedWindowFloor() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> HttpConfig.builder().bodyFeedWindow(0));
+        assertEquals("bodyFeedWindow must be >= 1", ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> HttpConfig.builder().bodyFeedWindow(-1));
+        // 判据 `< 1`：边界 1 合法（含），窗口 1 即停等形态
+        assertDoesNotThrow(() -> HttpConfig.builder().bodyFeedWindow(1));
+    }
+
+    @Test
     @DisplayName("合法参数被原样承载（每个 setter 都不得吞掉入参）")
     void validValuesAreCarried() {
         HttpConfig config = HttpConfig.builder()
@@ -138,6 +151,7 @@ class HttpConfigTest {
                 .httpSchedulerLimitCount(11)
                 .httpSchedulerLimitCacheThread(22)
                 .httpSchedulerLimitTimeout(33L)
+                .bodyFeedWindow(6)
                 .build();
 
         assertEquals(12, config.getMaxInFlightResponses());
@@ -149,5 +163,6 @@ class HttpConfigTest {
         assertEquals(11, config.getHttpSchedulerLimitCount());
         assertEquals(22, config.getHttpSchedulerLimitCacheThread());
         assertEquals(33L, config.getHttpSchedulerLimitTimeout());
+        assertEquals(6, config.getBodyFeedWindow());
     }
 }

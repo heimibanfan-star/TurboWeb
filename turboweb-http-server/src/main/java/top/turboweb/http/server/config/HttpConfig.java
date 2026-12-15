@@ -2,6 +2,7 @@ package top.turboweb.http.server.config;
 
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
+import top.turboweb.http.orchestrator.parser.v2.HttpBodyFeed;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -9,7 +10,8 @@ import java.util.Objects;
 
 /**
  * http请求应用配置类（不可变），只包含与http请求应用相关的纯参数配置：
- * 请求串行化开关、错误页堆栈回显开关、缺省字符集、session回收参数与http调度器限流参数。
+ * 请求串行化开关、错误页堆栈回显开关、缺省字符集、请求体背压窗口、
+ * session回收参数与http调度器限流参数。
  * <p>
  * 协议编解码、线程、连接数等服务器层配置见 {@link ServerConfig}；
  * 中间件、session管理器等组件对象不属于配置，由 HttpApplication 的建造者持有。
@@ -79,6 +81,12 @@ public final class HttpConfig {
      */
     private final Charset defaultCharset;
 
+    /**
+     * 请求体喂入的背压窗口（交付份数）：订阅时请求窗口份，每份消化凭据正常完成后补订一份，
+     * 窗口 1 退化为停等，缺省 {@link HttpBodyFeed#DEFAULT_WINDOW}
+     */
+    private final int bodyFeedWindow;
+
     private HttpConfig(Builder builder) {
         this.maxInFlightResponses = builder.maxInFlightResponses;
         this.showExceptionStack = builder.showExceptionStack;
@@ -90,6 +98,7 @@ public final class HttpConfig {
         this.httpSchedulerLimitCacheThread = builder.httpSchedulerLimitCacheThread;
         this.httpSchedulerLimitTimeout = builder.httpSchedulerLimitTimeout;
         this.defaultCharset = builder.defaultCharset;
+        this.bodyFeedWindow = builder.bodyFeedWindow;
     }
 
     /**
@@ -139,6 +148,10 @@ public final class HttpConfig {
         return defaultCharset;
     }
 
+    public int getBodyFeedWindow() {
+        return bodyFeedWindow;
+    }
+
     /**
      * {@link HttpConfig} 的建造者，链式方法名与配置字段同名，
      * 非法参数立即抛出 {@link IllegalArgumentException}。
@@ -164,6 +177,8 @@ public final class HttpConfig {
         private long httpSchedulerLimitTimeout = 500;
 
         private Charset defaultCharset = StandardCharsets.UTF_8;
+
+        private int bodyFeedWindow = HttpBodyFeed.DEFAULT_WINDOW;
 
         private Builder() {
         }
@@ -293,6 +308,21 @@ public final class HttpConfig {
          */
         public Builder defaultCharset(Charset defaultCharset) {
             this.defaultCharset = Objects.requireNonNull(defaultCharset, "defaultCharset can not be null");
+            return this;
+        }
+
+        /**
+         * 请求体喂入的背压窗口（交付份数），必须大于等于1：订阅时请求窗口份，
+         * 每份消化凭据正常完成后补订一份，始终有窗口份交付在途，窗口 1 退化为停等，
+         * 缺省 {@link HttpBodyFeed#DEFAULT_WINDOW}
+         *
+         * @param bodyFeedWindow 背压窗口，小于1立即抛出 {@link IllegalArgumentException}
+         */
+        public Builder bodyFeedWindow(int bodyFeedWindow) {
+            if (bodyFeedWindow < 1) {
+                throw new IllegalArgumentException("bodyFeedWindow must be >= 1");
+            }
+            this.bodyFeedWindow = bodyFeedWindow;
             return this;
         }
 
